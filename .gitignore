@@ -12,6 +12,7 @@ backend/target/
 .DS_Store
 ~$*
 
-# Local secrets & ODD scratch
+# Local secrets, personal notes & ODD scratch
 .env
 odd/
+*.xlsx
