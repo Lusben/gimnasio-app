@@ -2,21 +2,31 @@
 
 Aplicación web para crear y administrar rutinas de gimnasio con ejercicios reutilizables, construida por etapas con Java 21, Spring Boot, PostgreSQL y React.
 
-## Camino rápido (Etapa 1 — Backend local)
+## Camino rápido (Backend + Frontend local)
 
 1. Levantar PostgreSQL 16 con Docker Compose:
    ```bash
    docker compose up -d
    ```
-2. Ejecutar las pruebas de integración (usan PostgreSQL real vía Testcontainers):
+2. Ejecutar las pruebas del backend (PostgreSQL real vía Testcontainers):
    ```bash
    mvn -f backend/pom.xml test
    ```
-3. Iniciar la API en local:
+3. Iniciar la API en local (`http://localhost:8080`):
    ```bash
    mvn -f backend/pom.xml spring-boot:run
    ```
-4. Abrir la documentación interactiva OpenAPI / Swagger en:
+4. En otra terminal, instalar dependencias e iniciar el frontend responsive (`http://localhost:5173`):
+   ```bash
+   npm --prefix frontend install
+   npm --prefix frontend run dev
+   ```
+5. Ejecutar tests y build del frontend:
+   ```bash
+   npm --prefix frontend test
+   npm --prefix frontend run build
+   ```
+6. Documentación interactiva OpenAPI / Swagger:
    - `http://localhost:8080/swagger-ui.html`
    - `http://localhost:8080/v3/api-docs`
 
