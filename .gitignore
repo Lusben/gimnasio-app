@@ -5,11 +5,12 @@ backend/target/
 *.war
 *.log
 
-# IDE / OS
+# IDE / OS / Office temp locks
 .idea/
 *.iml
 .vscode/
 .DS_Store
+~$*
 
 # Local secrets & ODD scratch
 .env

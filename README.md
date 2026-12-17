@@ -42,6 +42,8 @@ HTTP Request -> Controller (@Valid DTO) -> Service (@Transactional) -> Repositor
 | `GET /api/rutinas` | Lista rutinas del usuario activo |
 | `POST /api/rutinas` | Crea una rutina nueva |
 | `GET /api/rutinas/{id}` | Devuelve el detalle de una rutina con sus ejercicios ordenados |
+| `PATCH /api/rutinas/{id}` | Renombra una rutina existente |
+| `DELETE /api/rutinas/{id}` | Elimina una rutina y sus ítems asociados |
 | `POST /api/rutinas/{id}/ejercicios` | Agrega un ejercicio con posición, series, reps, peso, descanso y notas |
 | `PATCH /api/rutinas/{id}/ejercicios/{itemId}` | Modifica configuración de un ítem sin afectar otras rutinas |
 | `DELETE /api/rutinas/{id}/ejercicios/{itemId}` | Quita un ejercicio de la rutina |
