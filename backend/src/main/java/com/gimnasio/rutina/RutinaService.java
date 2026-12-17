@@ -13,7 +13,7 @@ import com.gimnasio.rutina.dto.RutinaResumenResponse;
 import java.util.List;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
+import com.gimnasio.rutina.dto.ActualizarRutinaRequest;
 @Service
 public class RutinaService {
 
@@ -119,4 +119,22 @@ public class RutinaService {
         return rutinaRepository.findByIdAndUsuarioId(rutinaId, usuarioId)
                 .orElseThrow(() -> new ResourceNotFoundException("Rutina no encontrada: " + rutinaId));
     }
+
+    @Transactional 
+    public RutinaResumenResponse renombrar(Long rutinaId, ActualizarRutinaRequest
+  request) {
+        Rutina rutina = findOwnedRutina(rutinaId);
+        rutina.setNombre(request.nombre().trim());
+        Rutina rutinaGuardada = rutinaRepository.save(rutina);
+        return RutinaResumenResponse.from(rutinaGuardada);
+    }
+
+    @Transactional
+    public void eliminar(Long rutinaId) {
+        Rutina rutina = findOwnedRutina(rutinaId);
+        rutinaRepository.delete(rutina);
+
+    }
 }
+
+

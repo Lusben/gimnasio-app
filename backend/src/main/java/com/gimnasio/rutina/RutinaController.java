@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import com.gimnasio.rutina.dto.ActualizarRutinaRequest;
 
 @RestController
 @RequestMapping("/api/rutinas")
@@ -65,4 +66,16 @@ public class RutinaController {
     public void quitarEjercicio(@PathVariable Long id, @PathVariable Long itemId) {
         rutinaService.quitarEjercicio(id, itemId);
     }
+
+    @PatchMapping("/{id}")
+    public RutinaResumenResponse actualizar(@PathVariable Long id, @Valid @RequestBody ActualizarRutinaRequest request) {
+        return rutinaService.renombrar(id, request);
+
+    }
+    @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void eliminar(@PathVariable Long id) {
+        rutinaService.eliminar(id);
+    }
+
 }

@@ -174,6 +174,37 @@ class RutinaFlujoLocalIntegrationTest {
                 .andExpect(jsonPath("$.paths['/api/rutinas']").exists());
     }
 
+    @Test
+    void renombrarYEliminarRutina() throws Exception {
+        long rutinaId = createRoutine("Pierna Inicial");
+
+        mockMvc.perform(patch("/api/rutinas/{id}", rutinaId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"nombre": "Pierna completa"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.nombre").value("Pierna completa"));
+
+        mockMvc.perform(get("/api/rutinas/{id}", rutinaId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.nombre").value("Pierna completa"));
+
+        mockMvc.perform(patch("/api/rutinas/{id}", rutinaId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"nombre": "   "}
+                                """))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(delete("/api/rutinas/{id}", rutinaId))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/api/rutinas/{id}", rutinaId))
+                .andExpect(status().isNotFound());        
+        
+    }
+
     private long createRoutine(String nombre) throws Exception {
         String body = mockMvc.perform(post("/api/rutinas")
                         .contentType(MediaType.APPLICATION_JSON)
