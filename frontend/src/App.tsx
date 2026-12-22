@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api } from './api';
+import { CrearEjercicioForm } from './components/CrearEjercicioForm';
 import { EjercicioCard } from './components/EjercicioCard';
 import type {
   ActualizarEjercicioPayload,
+  CrearEjercicioPayload,
   Ejercicio,
   RutinaDetalle,
   RutinaResumen,
@@ -102,6 +104,12 @@ export function App() {
     } catch (err) {
       setErrorGlobal(err instanceof Error ? err.message : 'Error al eliminar la rutina.');
     }
+  }
+
+  async function handleCrearEjercicio(payload: CrearEjercicioPayload) {
+    const creado = await api.crearEjercicio(payload);
+    setEjercicios((prev) => [...prev, creado]);
+    setEjercicioId(String(creado.id));
   }
 
   async function handleAgregarEjercicio(event: FormEvent) {
@@ -213,6 +221,11 @@ export function App() {
                 <li className="empty-hint">Todavía no creaste ninguna rutina.</li>
               )}
             </ul>
+
+            <section className="sidebar-section" aria-label="Crear ejercicio personalizado">
+              <h2>Nuevo ejercicio</h2>
+              <CrearEjercicioForm onCrear={handleCrearEjercicio} />
+            </section>
           </aside>
 
           <main className="main-panel">

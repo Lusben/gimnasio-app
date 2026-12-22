@@ -50,3 +50,12 @@ export interface ActualizarEjercicioPayload {
   descansoSegundos?: number | null;
   notas?: string | null;
 }
+
+export interface CrearEjercicioPayload {
+  nombre: string;
+  medioUrl: string | null;
+  medioTipo: MedioTipo | null;
+}
+
+
+

@@ -7,6 +7,7 @@ import { api } from './api';
 vi.mock('./api', () => ({
   api: {
     listarEjercicios: vi.fn(),
+    crearEjercicio: vi.fn(),
     listarRutinas: vi.fn(),
     crearRutina: vi.fn(),
     obtenerRutina: vi.fn(),
@@ -97,5 +98,76 @@ describe('App — pantalla de rutina responsive', () => {
       expect(screen.getByRole('status')).toHaveTextContent('Cambios guardados.');
     });
     expect(mockedApi.actualizarEjercicioEnRutina).toHaveBeenCalledTimes(2);
+  });
+
+  it('permite crear un ejercicio personalizado y lo selecciona en el catálogo', async () => {
+    const user = userEvent.setup();
+    mockedApi.crearEjercicio.mockResolvedValueOnce({
+      id: 2,
+      nombre: 'Sentadilla búlgara',
+      medioUrl: 'https://ejemplo.com/bulgara.gif',
+      medioTipo: 'GIF',
+      catalogo: false,
+    });
+
+    render(<App />);
+    await screen.findByText('1. Press de banca');
+
+    await user.type(screen.getByLabelText('Nombre'), 'Sentadilla búlgara');
+    await user.type(screen.getByLabelText('URL del medio'), 'https://ejemplo.com/bulgara.gif');
+    await user.selectOptions(screen.getByLabelText('Tipo de medio'), 'GIF');
+    await user.click(screen.getByRole('button', { name: 'Crear ejercicio' }));
+
+    await waitFor(() => {
+      expect(mockedApi.crearEjercicio).toHaveBeenCalledWith({
+        nombre: 'Sentadilla búlgara',
+        medioUrl: 'https://ejemplo.com/bulgara.gif',
+        medioTipo: 'GIF',
+      });
+    });
+
+    const selectEjercicio = screen.getByLabelText('Ejercicio') as HTMLSelectElement;
+    expect(selectEjercicio).toHaveValue('2');
+    expect(screen.getByRole('option', { name: 'Sentadilla búlgara' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Nombre')).toHaveValue('');
+  });
+
+  it('conserva los datos del ejercicio personalizado si falla la red y permite reintentar', async () => {
+    const user = userEvent.setup();
+    mockedApi.crearEjercicio
+      .mockRejectedValueOnce(new Error('Sin conexión'))
+      .mockResolvedValueOnce({
+        id: 3,
+        nombre: 'Face pull',
+        medioUrl: null,
+        medioTipo: null,
+        catalogo: false,
+      });
+
+    render(<App />);
+    await screen.findByText('1. Press de banca');
+
+    await user.type(screen.getByLabelText('Nombre'), 'Face pull');
+    await user.click(screen.getByRole('button', { name: 'Crear ejercicio' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Sin conexión/);
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Face pull');
+
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Ejercicio')).toHaveValue('3');
+    });
+    expect(mockedApi.crearEjercicio).toHaveBeenCalledTimes(2);
+    expect(mockedApi.crearEjercicio).toHaveBeenNthCalledWith(1, {
+      nombre: 'Face pull',
+      medioUrl: null,
+      medioTipo: null,
+    });
+    expect(mockedApi.crearEjercicio).toHaveBeenNthCalledWith(2, {
+      nombre: 'Face pull',
+      medioUrl: null,
+      medioTipo: null,
+    });
   });
 });

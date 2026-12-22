@@ -1,6 +1,7 @@
 import type {
   ActualizarEjercicioPayload,
   AgregarEjercicioPayload,
+  CrearEjercicioPayload,
   Ejercicio,
   RutinaDetalle,
   RutinaEjercicio,
@@ -70,4 +71,11 @@ export const api = {
     request<void>(`/api/rutinas/${rutinaId}/ejercicios/${itemId}`, {
       method: 'DELETE',
     }),
+
+  crearEjercicio: (payload: CrearEjercicioPayload) =>
+    request<Ejercicio>('/api/ejercicios', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  
 };

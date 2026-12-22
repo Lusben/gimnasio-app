@@ -139,6 +139,24 @@ button {
   gap: 0.4rem;
 }
 
+.sidebar-section {
+  margin-top: 1.25rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border);
+}
+
+.custom-exercise-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
 .routine-tab {
   width: 100%;
   text-align: left;
