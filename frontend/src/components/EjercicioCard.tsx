@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ActualizarEjercicioPayload, RutinaEjercicio } from '../types';
 import { EjercicioMedia } from './EjercicioMedia';
 
@@ -20,7 +20,15 @@ export function EjercicioCard({ item, onGuardar, onQuitar }: EjercicioCardProps)
   const [error, setError] = useState<string | null>(null);
   const [guardadoOk, setGuardadoOk] = useState(false);
 
+  const editadoDesdeEnvio = useRef(false);
+
+  function marcarEdicion() {
+    editadoDesdeEnvio.current = true;
+    setGuardadoOk(false);
+  }
+
   useEffect(() => {
+    if (editadoDesdeEnvio.current) return;
     setSeries(String(item.series));
     setRepeticiones(String(item.repeticiones));
     setPesoKg(item.pesoKg !== null ? String(item.pesoKg) : '');
@@ -32,6 +40,7 @@ export function EjercicioCard({ item, onGuardar, onQuitar }: EjercicioCardProps)
     event.preventDefault();
     setError(null);
     setGuardadoOk(false);
+    editadoDesdeEnvio.current = false;
     setGuardando(true);
 
     const payload: ActualizarEjercicioPayload = {
@@ -44,7 +53,7 @@ export function EjercicioCard({ item, onGuardar, onQuitar }: EjercicioCardProps)
 
     try {
       await onGuardar(item.id, payload);
-      setGuardadoOk(true);
+      setGuardadoOk(!editadoDesdeEnvio.current);
     } catch (err) {
       setError(
         err instanceof Error
@@ -64,7 +73,7 @@ export function EjercicioCard({ item, onGuardar, onQuitar }: EjercicioCardProps)
         medioTipo={item.medioTipo}
       />
 
-      <form className="exercise-form" onSubmit={handleSubmit}>
+      <form className="exercise-form" onChange={marcarEdicion} onSubmit={handleSubmit}>
         <div className="exercise-header">
           <h3>
             {item.posicion}. {item.ejercicioNombre}

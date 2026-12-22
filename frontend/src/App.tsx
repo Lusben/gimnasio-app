@@ -34,8 +34,10 @@ export function App() {
   const [agregandoEjercicio, setAgregandoEjercicio] = useState(false);
 
   const detalleRequestIdRef = useRef(0);
+  const rutinaSolicitadaRef = useRef<number | null>(null);
 
   const cargarDetalle = useCallback(async (id: number) => {
+    rutinaSolicitadaRef.current = id;
     const requestId = ++detalleRequestIdRef.current;
     setErrorGlobal(null);
     setAccionReintento(null);
@@ -68,6 +70,7 @@ export function App() {
         setEjercicioId(String(listaEjercicios[0].id));
       }
       if (listaRutinas.length > 0) {
+        rutinaSolicitadaRef.current = listaRutinas[0].id;
         const detalle = await api.obtenerRutina(listaRutinas[0].id);
         if (requestId !== detalleRequestIdRef.current) return;
         setRutinaActiva(detalle);
@@ -139,12 +142,17 @@ export function App() {
     setEliminandoRutina(true);
     try {
       await api.eliminarRutina(targetId);
-      const restantes = rutinas.filter((r) => r.id !== targetId);
-      setRutinas(restantes);
-      setRutinaActiva((prev) => (prev && prev.id === targetId ? null : prev));
+      setRutinas((prev) => prev.filter((r) => r.id !== targetId));
+      setRutinaActiva((prev) => (prev?.id === targetId ? null : prev));
+      if (rutinaSolicitadaRef.current !== targetId) return;
+
       setNombreEdicion('');
-      if (restantes.length > 0) {
-        await cargarDetalle(restantes[0].id);
+      const siguiente = rutinas.find((r) => r.id !== targetId);
+      if (siguiente) {
+        await cargarDetalle(siguiente.id);
+      } else {
+        rutinaSolicitadaRef.current = null;
+        ++detalleRequestIdRef.current;
       }
     } catch (err) {
       setErrorGlobal(err instanceof Error ? err.message : 'Error al eliminar la rutina.');

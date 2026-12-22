@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
@@ -100,6 +100,61 @@ describe('App — pantalla de rutina responsive', () => {
       expect(screen.getByRole('status')).toHaveTextContent('Cambios guardados.');
     });
     expect(mockedApi.actualizarEjercicioEnRutina).toHaveBeenCalledTimes(2);
+  });
+
+  it('conserva ediciones posteriores al envío y solo confirma el borrador guardado', async () => {
+    let completar!: (item: RutinaEjercicio) => void;
+    mockedApi.actualizarEjercicioEnRutina.mockReturnValueOnce(new Promise((resolve) => {
+      completar = resolve;
+    }));
+    render(<App />);
+    const card = await screen.findByRole('article', { name: 'Press de banca' });
+    const series = within(card).getByLabelText('Series');
+    const guardar = within(card).getByRole('button', { name: 'Guardar cambios' });
+    fireEvent.change(series, { target: { value: '4' } });
+    fireEvent.click(guardar);
+    expect(guardar).toBeDisabled();
+    fireEvent.change(series, { target: { value: '5' } });
+
+    const detalle = await mockedApi.obtenerRutina.mock.results[0].value as RutinaDetalle;
+    completar({ ...detalle.ejercicios[0], series: 4 });
+    await waitFor(() => expect(guardar).toBeEnabled());
+    expect(series).toHaveValue(5);
+    expect(within(card).queryByRole('status')).not.toBeInTheDocument();
+
+    mockedApi.actualizarEjercicioEnRutina.mockResolvedValueOnce({ ...detalle.ejercicios[0], series: 5 });
+    fireEvent.click(guardar);
+    expect(await within(card).findByRole('status')).toHaveTextContent('Cambios guardados.');
+    fireEvent.change(series, { target: { value: '6' } });
+    expect(within(card).queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it.each(['crear', 'seleccionar'])('mantiene la rutina activa al %s durante un borrado', async (accion) => {
+    const a = { id: 10, nombre: 'Empuje A' };
+    const b = { id: 20, nombre: 'Piernas' };
+    const c = { id: 30, nombre: 'Tirón' };
+    mockedApi.listarRutinas.mockResolvedValueOnce(accion === 'crear' ? [a] : [a, c, b]);
+    mockedApi.obtenerRutina.mockImplementation(async (id) => ({
+      ...[a, b, c].find((r) => r.id === id)!, ejercicios: [],
+    }));
+    let completar!: () => void;
+    mockedApi.eliminarRutina.mockReturnValueOnce(new Promise((resolve) => {
+      completar = resolve;
+    }));
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Eliminar rutina' }));
+    if (accion === 'crear') {
+      mockedApi.crearRutina.mockResolvedValueOnce(b);
+      fireEvent.change(screen.getByLabelText('Nombre de nueva rutina'), { target: { value: b.nombre } });
+      fireEvent.click(screen.getByRole('button', { name: 'Crear' }));
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: b.nombre }));
+    }
+    await screen.findByDisplayValue(b.nombre);
+    completar();
+    await waitFor(() => expect(screen.queryByRole('button', { name: a.nombre })).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: b.nombre })).toHaveClass('active');
+    expect(screen.getByLabelText('Nombre de rutina activa')).toHaveValue(b.nombre);
   });
 
   it('permite crear un ejercicio personalizado y lo selecciona en el catálogo', async () => {
