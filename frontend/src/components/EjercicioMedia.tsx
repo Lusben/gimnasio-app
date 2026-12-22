@@ -8,7 +8,12 @@ interface EjercicioMediaProps {
 }
 
 function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
+  const [reduced, setReduced] = useState(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  });
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -28,6 +33,11 @@ export function EjercicioMedia({ nombre, medioUrl, medioTipo }: EjercicioMediaPr
   const prefersReducedMotion = usePrefersReducedMotion();
   const [loadFailed, setLoadFailed] = useState(false);
   const [mostrarAnimacion, setMostrarAnimacion] = useState(false);
+
+  useEffect(() => {
+    setLoadFailed(false);
+    setMostrarAnimacion(false);
+  }, [medioUrl, medioTipo]);
 
   if (!medioUrl || loadFailed) {
     return (

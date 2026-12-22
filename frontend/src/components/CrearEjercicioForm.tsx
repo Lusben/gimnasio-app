@@ -13,10 +13,16 @@ export function CrearEjercicioForm({ onCrear }: CrearEjercicioFormProps) {
   const [error, setError] = useState<string | null>(null);
   const [creadoOk, setCreadoOk] = useState(false);
 
+  const sinUrl = medioUrl.trim() === '';
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const nombreLimpio = nombre.trim();
-    if (!nombreLimpio) return;
+    if (!nombreLimpio) {
+      setCreadoOk(false);
+      setError('Ingresá un nombre válido para el ejercicio.');
+      return;
+    }
 
     setError(null);
     setCreadoOk(false);
@@ -71,7 +77,13 @@ export function CrearEjercicioForm({ onCrear }: CrearEjercicioFormProps) {
           maxLength={500}
           placeholder="https://... (opcional)"
           value={medioUrl}
-          onChange={(event) => setMedioUrl(event.target.value)}
+          onChange={(event) => {
+            const nextUrl = event.target.value;
+            setMedioUrl(nextUrl);
+            if (nextUrl.trim() === '') {
+              setMedioTipo('');
+            }
+          }}
         />
       </div>
 
@@ -80,6 +92,7 @@ export function CrearEjercicioForm({ onCrear }: CrearEjercicioFormProps) {
         <select
           id="nuevo-ejercicio-medio-tipo"
           name="medioTipo"
+          disabled={sinUrl || guardando}
           value={medioTipo}
           onChange={(event) => setMedioTipo(event.target.value as '' | MedioTipo)}
         >

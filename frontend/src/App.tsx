@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from './api';
 import { CrearEjercicioForm } from './components/CrearEjercicioForm';
 import { EjercicioCard } from './components/EjercicioCard';
@@ -16,6 +16,7 @@ export function App() {
   const [rutinaActiva, setRutinaActiva] = useState<RutinaDetalle | null>(null);
   const [cargando, setCargando] = useState(true);
   const [errorGlobal, setErrorGlobal] = useState<string | null>(null);
+  const [accionReintento, setAccionReintento] = useState<(() => void) | null>(null);
 
   const [nuevaRutina, setNuevaRutina] = useState('');
   const [nombreEdicion, setNombreEdicion] = useState('');
@@ -27,36 +28,64 @@ export function App() {
   const [descansoSegundos, setDescansoSegundos] = useState('');
   const [notas, setNotas] = useState('');
 
+  const [creandoRutina, setCreandoRutina] = useState(false);
+  const [renombrandoRutina, setRenombrandoRutina] = useState(false);
+  const [eliminandoRutina, setEliminandoRutina] = useState(false);
+  const [agregandoEjercicio, setAgregandoEjercicio] = useState(false);
+
+  const detalleRequestIdRef = useRef(0);
+
   const cargarDetalle = useCallback(async (id: number) => {
-    const detalle = await api.obtenerRutina(id);
-    setRutinaActiva(detalle);
-    setNombreEdicion(detalle.nombre);
+    const requestId = ++detalleRequestIdRef.current;
+    setErrorGlobal(null);
+    setAccionReintento(null);
+    try {
+      const detalle = await api.obtenerRutina(id);
+      if (requestId !== detalleRequestIdRef.current) return;
+      setRutinaActiva(detalle);
+      setNombreEdicion(detalle.nombre);
+    } catch (err) {
+      if (requestId !== detalleRequestIdRef.current) return;
+      setErrorGlobal(err instanceof Error ? err.message : 'No se pudo cargar la rutina.');
+      setAccionReintento(() => () => void cargarDetalle(id));
+    }
   }, []);
 
   const cargarInicial = useCallback(async () => {
+    const requestId = ++detalleRequestIdRef.current;
     setCargando(true);
     setErrorGlobal(null);
+    setAccionReintento(null);
     try {
       const [listaRutinas, listaEjercicios] = await Promise.all([
         api.listarRutinas(),
         api.listarEjercicios(),
       ]);
+      if (requestId !== detalleRequestIdRef.current) return;
       setRutinas(listaRutinas);
       setEjercicios(listaEjercicios);
       if (listaEjercicios.length > 0) {
         setEjercicioId(String(listaEjercicios[0].id));
       }
       if (listaRutinas.length > 0) {
-        await cargarDetalle(listaRutinas[0].id);
+        const detalle = await api.obtenerRutina(listaRutinas[0].id);
+        if (requestId !== detalleRequestIdRef.current) return;
+        setRutinaActiva(detalle);
+        setNombreEdicion(detalle.nombre);
       } else {
         setRutinaActiva(null);
+        setNombreEdicion('');
       }
     } catch (err) {
+      if (requestId !== detalleRequestIdRef.current) return;
       setErrorGlobal(err instanceof Error ? err.message : 'No se pudo conectar con el servidor.');
+      setAccionReintento(() => () => void cargarInicial());
     } finally {
-      setCargando(false);
+      if (requestId === detalleRequestIdRef.current) {
+        setCargando(false);
+      }
     }
-  }, [cargarDetalle]);
+  }, []);
 
   useEffect(() => {
     void cargarInicial();
@@ -64,8 +93,10 @@ export function App() {
 
   async function handleCrearRutina(event: FormEvent) {
     event.preventDefault();
-    if (!nuevaRutina.trim()) return;
+    if (!nuevaRutina.trim() || creandoRutina) return;
     setErrorGlobal(null);
+    setAccionReintento(null);
+    setCreandoRutina(true);
     try {
       const creada = await api.crearRutina(nuevaRutina.trim());
       setRutinas((prev) => [...prev, creada]);
@@ -73,36 +104,53 @@ export function App() {
       await cargarDetalle(creada.id);
     } catch (err) {
       setErrorGlobal(err instanceof Error ? err.message : 'Error al crear la rutina.');
+      setAccionReintento(null);
+    } finally {
+      setCreandoRutina(false);
     }
   }
 
   async function handleRenombrarRutina(event: FormEvent) {
     event.preventDefault();
-    if (!rutinaActiva || !nombreEdicion.trim()) return;
+    if (!rutinaActiva || !nombreEdicion.trim() || renombrandoRutina) return;
+    const targetId = rutinaActiva.id;
     setErrorGlobal(null);
+    setAccionReintento(null);
+    setRenombrandoRutina(true);
     try {
-      const actualizada = await api.renombrarRutina(rutinaActiva.id, nombreEdicion.trim());
+      const actualizada = await api.renombrarRutina(targetId, nombreEdicion.trim());
       setRutinas((prev) => prev.map((r) => (r.id === actualizada.id ? actualizada : r)));
-      setRutinaActiva((prev) => (prev ? { ...prev, nombre: actualizada.nombre } : null));
+      setRutinaActiva((prev) =>
+        prev && prev.id === targetId ? { ...prev, nombre: actualizada.nombre } : prev
+      );
     } catch (err) {
       setErrorGlobal(err instanceof Error ? err.message : 'Error al renombrar la rutina.');
+      setAccionReintento(null);
+    } finally {
+      setRenombrandoRutina(false);
     }
   }
 
   async function handleEliminarRutina() {
-    if (!rutinaActiva) return;
+    if (!rutinaActiva || eliminandoRutina) return;
+    const targetId = rutinaActiva.id;
     setErrorGlobal(null);
+    setAccionReintento(null);
+    setEliminandoRutina(true);
     try {
-      await api.eliminarRutina(rutinaActiva.id);
-      const restantes = rutinas.filter((r) => r.id !== rutinaActiva.id);
+      await api.eliminarRutina(targetId);
+      const restantes = rutinas.filter((r) => r.id !== targetId);
       setRutinas(restantes);
+      setRutinaActiva((prev) => (prev && prev.id === targetId ? null : prev));
+      setNombreEdicion('');
       if (restantes.length > 0) {
         await cargarDetalle(restantes[0].id);
-      } else {
-        setRutinaActiva(null);
       }
     } catch (err) {
       setErrorGlobal(err instanceof Error ? err.message : 'Error al eliminar la rutina.');
+      setAccionReintento(null);
+    } finally {
+      setEliminandoRutina(false);
     }
   }
 
@@ -114,13 +162,16 @@ export function App() {
 
   async function handleAgregarEjercicio(event: FormEvent) {
     event.preventDefault();
-    if (!rutinaActiva || !ejercicioId) return;
+    if (!rutinaActiva || !ejercicioId || agregandoEjercicio) return;
+    const targetId = rutinaActiva.id;
     setErrorGlobal(null);
+    setAccionReintento(null);
+    setAgregandoEjercicio(true);
     const siguientePosicion =
       rutinaActiva.ejercicios.reduce((max, item) => Math.max(max, item.posicion), 0) + 1;
 
     try {
-      const item = await api.agregarEjercicioARutina(rutinaActiva.id, {
+      const item = await api.agregarEjercicioARutina(targetId, {
         ejercicioId: Number(ejercicioId),
         posicion: siguientePosicion,
         series: Number(series),
@@ -130,41 +181,48 @@ export function App() {
         notas: notas.trim() === '' ? null : notas.trim(),
       });
       setRutinaActiva((prev) =>
-        prev ? { ...prev, ejercicios: [...prev.ejercicios, item] } : null
+        prev && prev.id === targetId ? { ...prev, ejercicios: [...prev.ejercicios, item] } : prev
       );
       setPesoKg('');
       setDescansoSegundos('');
       setNotas('');
     } catch (err) {
       setErrorGlobal(err instanceof Error ? err.message : 'Error al agregar el ejercicio.');
+      setAccionReintento(null);
+    } finally {
+      setAgregandoEjercicio(false);
     }
   }
 
   async function handleGuardarItem(itemId: number, payload: ActualizarEjercicioPayload) {
     if (!rutinaActiva) return;
-    const actualizado = await api.actualizarEjercicioEnRutina(rutinaActiva.id, itemId, payload);
+    const targetId = rutinaActiva.id;
+    const actualizado = await api.actualizarEjercicioEnRutina(targetId, itemId, payload);
     setRutinaActiva((prev) =>
-      prev
+      prev && prev.id === targetId
         ? {
             ...prev,
             ejercicios: prev.ejercicios.map((i) => (i.id === itemId ? actualizado : i)),
           }
-        : null
+        : prev
     );
   }
 
   async function handleQuitarItem(itemId: number) {
     if (!rutinaActiva) return;
+    const targetId = rutinaActiva.id;
     setErrorGlobal(null);
+    setAccionReintento(null);
     try {
-      await api.quitarEjercicioDeRutina(rutinaActiva.id, itemId);
+      await api.quitarEjercicioDeRutina(targetId, itemId);
       setRutinaActiva((prev) =>
-        prev
+        prev && prev.id === targetId
           ? { ...prev, ejercicios: prev.ejercicios.filter((i) => i.id !== itemId) }
-          : null
+          : prev
       );
     } catch (err) {
       setErrorGlobal(err instanceof Error ? err.message : 'Error al quitar el ejercicio.');
+      setAccionReintento(null);
     }
   }
 
@@ -178,9 +236,19 @@ export function App() {
       {errorGlobal && (
         <div className="banner-error" role="alert">
           <span>{errorGlobal}</span>
-          <button type="button" className="btn-secondary" onClick={() => void cargarInicial()}>
-            Reintentar
-          </button>
+          {accionReintento ? (
+            <button type="button" className="btn-secondary" onClick={accionReintento}>
+              Reintentar
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setErrorGlobal(null)}
+            >
+              Cerrar
+            </button>
+          )}
         </div>
       )}
 
@@ -198,7 +266,7 @@ export function App() {
                 onChange={(e) => setNuevaRutina(e.target.value)}
                 aria-label="Nombre de nueva rutina"
               />
-              <button type="submit" className="btn-primary">
+              <button type="submit" className="btn-primary" disabled={creandoRutina}>
                 Crear
               </button>
             </form>
@@ -244,13 +312,14 @@ export function App() {
                       onChange={(e) => setNombreEdicion(e.target.value)}
                       aria-label="Nombre de rutina activa"
                     />
-                    <button type="submit" className="btn-secondary">
+                    <button type="submit" className="btn-secondary" disabled={renombrandoRutina}>
                       Renombrar
                     </button>
                   </form>
                   <button
                     type="button"
                     className="btn-danger-ghost"
+                    disabled={eliminandoRutina}
                     onClick={() => void handleEliminarRutina()}
                   >
                     Eliminar rutina
@@ -323,7 +392,7 @@ export function App() {
                         onChange={(e) => setNotas(e.target.value)}
                       />
                     </label>
-                    <button type="submit" className="btn-primary">
+                    <button type="submit" className="btn-primary" disabled={agregandoEjercicio}>
                       Agregar a la rutina
                     </button>
                   </form>

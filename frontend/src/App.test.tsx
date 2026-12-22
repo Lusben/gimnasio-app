@@ -1,8 +1,10 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { api } from './api';
+import { EjercicioMedia } from './components/EjercicioMedia';
+import type { RutinaDetalle, RutinaEjercicio } from './types';
 
 vi.mock('./api', () => ({
   api: {
@@ -169,5 +171,183 @@ describe('App — pantalla de rutina responsive', () => {
       medioUrl: null,
       medioTipo: null,
     });
+  });
+
+  it('maneja errores al cambiar de rutina y reintenta solo esa carga sin reiniciar la pantalla', async () => {
+    const user = userEvent.setup();
+    mockedApi.listarRutinas.mockResolvedValue([
+      { id: 10, nombre: 'Empuje A' },
+      { id: 20, nombre: 'Tirón B' },
+    ]);
+    mockedApi.obtenerRutina.mockImplementation((id) => {
+      if (id === 10) {
+        return Promise.resolve({
+          id: 10,
+          nombre: 'Empuje A',
+          ejercicios: [],
+        });
+      }
+      return Promise.reject(new Error('Fallo al cargar Tirón B'));
+    });
+
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+
+    await user.click(screen.getByRole('button', { name: 'Tirón B' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Fallo al cargar Tirón B');
+
+    mockedApi.obtenerRutina.mockResolvedValueOnce({
+      id: 20,
+      nombre: 'Tirón B',
+      ejercicios: [],
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+
+    expect(await screen.findByDisplayValue('Tirón B')).toBeInTheDocument();
+    expect(mockedApi.listarRutinas).toHaveBeenCalledTimes(1);
+    expect(mockedApi.obtenerRutina).toHaveBeenLastCalledWith(20);
+  });
+
+  it('ignora respuestas obsoletas al cambiar rápido entre rutinas', async () => {
+    const user = userEvent.setup();
+    let resolveTiron!: (value: RutinaDetalle) => void;
+    const tironPromise = new Promise<RutinaDetalle>((resolve) => {
+      resolveTiron = resolve;
+    });
+
+    mockedApi.listarRutinas.mockResolvedValue([
+      { id: 10, nombre: 'Empuje A' },
+      { id: 20, nombre: 'Tirón B' },
+    ]);
+    mockedApi.obtenerRutina.mockImplementation((id) => {
+      if (id === 20) return tironPromise;
+      return Promise.resolve({
+        id: 10,
+        nombre: 'Empuje A',
+        ejercicios: [],
+      });
+    });
+
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+
+    await user.click(screen.getByRole('button', { name: 'Tirón B' }));
+    await user.click(screen.getByRole('button', { name: 'Empuje A' }));
+
+    resolveTiron({ id: 20, nombre: 'Tirón B', ejercicios: [] });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Nombre de rutina activa')).toHaveValue('Empuje A');
+    });
+  });
+
+  it('deshabilita Agregar a la rutina mientras la petición está en curso', async () => {
+    const user = userEvent.setup();
+    let resolveAgregar!: (value: RutinaEjercicio) => void;
+    mockedApi.agregarEjercicioARutina.mockReturnValueOnce(
+      new Promise<RutinaEjercicio>((resolve) => {
+        resolveAgregar = resolve;
+      })
+    );
+
+    render(<App />);
+    await screen.findByText('1. Press de banca');
+
+    const submitButton = screen.getByRole('button', { name: 'Agregar a la rutina' });
+    await user.click(submitButton);
+    expect(submitButton).toBeDisabled();
+
+    await user.click(submitButton);
+    expect(mockedApi.agregarEjercicioARutina).toHaveBeenCalledTimes(1);
+
+    resolveAgregar({
+      id: 101,
+      ejercicioId: 1,
+      ejercicioNombre: 'Press de banca',
+      medioUrl: null,
+      medioTipo: null,
+      posicion: 2,
+      series: 3,
+      repeticiones: 10,
+      pesoKg: null,
+      descansoSegundos: null,
+      notas: null,
+    });
+
+    await waitFor(() => {
+      expect(submitButton).toBeEnabled();
+    });
+    expect(await screen.findByText('2. Press de banca')).toBeInTheDocument();
+  });
+
+  it('muestra error en nombre de solo espacios y deshabilita Tipo de medio sin URL', async () => {
+    const user = userEvent.setup();
+
+    render(<App />);
+    await screen.findByText('1. Press de banca');
+
+    expect(screen.getByLabelText('Tipo de medio')).toBeDisabled();
+
+    await user.type(screen.getByLabelText('Nombre'), '   ');
+    await user.click(screen.getByRole('button', { name: 'Crear ejercicio' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Ingresá un nombre válido para el ejercicio.'
+    );
+    expect(mockedApi.crearEjercicio).not.toHaveBeenCalled();
+  });
+
+  it('reinicia el estado de error de EjercicioMedia al cambiar la URL', () => {
+    const { rerender } = render(
+      <EjercicioMedia
+        nombre="Press"
+        medioUrl="https://ejemplo.com/roto.png"
+        medioTipo="IMAGEN"
+      />
+    );
+
+    fireEvent.error(screen.getByRole('img', { name: 'Demostración de Press' }));
+    expect(screen.getByLabelText('Sin demostración visual para Press')).toBeInTheDocument();
+
+    rerender(
+      <EjercicioMedia
+        nombre="Press"
+        medioUrl="https://ejemplo.com/valido.png"
+        medioTipo="IMAGEN"
+      />
+    );
+    expect(screen.getByRole('img', { name: 'Demostración de Press' })).toHaveAttribute(
+      'src',
+      'https://ejemplo.com/valido.png'
+    );
+  });
+
+  it('respeta prefers-reduced-motion en el render inicial de GIFs sin montar la imagen', () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      render(
+        <EjercicioMedia
+          nombre="Remo"
+          medioUrl="https://ejemplo.com/remo.gif"
+          medioTipo="GIF"
+        />
+      );
+      expect(screen.getByText('Movimiento reducido')).toBeInTheDocument();
+      expect(screen.queryByRole('img', { name: 'Demostración de Remo' })).not.toBeInTheDocument();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });
