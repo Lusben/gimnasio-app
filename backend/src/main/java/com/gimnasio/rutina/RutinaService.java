@@ -94,13 +94,13 @@ public class RutinaService {
         if (request.repeticiones() != null) {
             item.setRepeticiones(request.repeticiones());
         }
-        if (request.pesoKg() != null) {
+        if (request.incluyePesoKg()) {
             item.setPesoKg(request.pesoKg());
         }
-        if (request.descansoSegundos() != null) {
+        if (request.incluyeDescansoSegundos()) {
             item.setDescansoSegundos(request.descansoSegundos());
         }
-        if (request.notas() != null) {
+        if (request.incluyeNotas()) {
             item.setNotas(request.notas());
         }
         return RutinaEjercicioResponse.from(rutinaEjercicioRepository.save(item));

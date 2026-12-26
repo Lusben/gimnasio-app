@@ -2,23 +2,47 @@
 
 Aplicación web para crear y administrar rutinas de gimnasio con ejercicios reutilizables, construida por etapas con Java 21, Spring Boot, PostgreSQL y React.
 
-## Camino rápido (Etapa 1 — Backend local)
+## Camino rápido
 
-1. Levantar PostgreSQL 16 con Docker Compose:
+### Opción A: Stack completo con Docker Compose
+
+1. Levantar PostgreSQL 16, backend (Spring Boot) y frontend (React + Nginx):
    ```bash
-   docker compose up -d
+   docker compose up -d --build
    ```
-2. Ejecutar las pruebas de integración (usan PostgreSQL real vía Testcontainers):
+2. Abrir la aplicación y la documentación:
+   - Frontend: `http://localhost:5173` (Nginx redirige `/api/` al backend dentro de la red de Docker)
+   - Swagger UI: `http://localhost:8080/swagger-ui.html`
+   - OpenAPI JSON: `http://localhost:8080/v3/api-docs`
+3. Detener los servicios (los datos de PostgreSQL se conservan en el volumen):
+   ```bash
+   docker compose down
+   ```
+
+### Opción B: Desarrollo local (con hot reload)
+
+1. Levantar solo PostgreSQL 16:
+   ```bash
+   docker compose up -d postgres
+   ```
+2. Ejecutar las pruebas del backend (PostgreSQL real vía Testcontainers):
    ```bash
    mvn -f backend/pom.xml test
    ```
-3. Iniciar la API en local:
+3. Iniciar la API en local (`http://localhost:8080`):
    ```bash
    mvn -f backend/pom.xml spring-boot:run
    ```
-4. Abrir la documentación interactiva OpenAPI / Swagger en:
-   - `http://localhost:8080/swagger-ui.html`
-   - `http://localhost:8080/v3/api-docs`
+4. En otra terminal, instalar dependencias e iniciar el frontend responsive (`http://localhost:5173`):
+   ```bash
+   npm --prefix frontend install
+   npm --prefix frontend run dev
+   ```
+5. Ejecutar tests y build del frontend:
+   ```bash
+   npm --prefix frontend test
+   npm --prefix frontend run build
+   ```
 
 ## Recorrido de una solicitud
 
@@ -56,4 +80,4 @@ HTTP Request -> Controller (@Valid DTO) -> Service (@Transactional) -> Repositor
 
 ## Siguiente paso
 
-Revisar [PLAN_APP_GIMNASIO.md](PLAN_APP_GIMNASIO.md) para completar el ejercicio práctico de Etapa 1 (`PATCH` y `DELETE /api/rutinas/{id}`) y pasar a la **Etapa 2 (Frontend responsive)**.
+Las etapas 1 (backend local) y 2 (frontend responsive + creación de ejercicios personalizados + stack Docker Compose) están completas. Revisar [PLAN_APP_GIMNASIO.md](PLAN_APP_GIMNASIO.md) para avanzar con la **Etapa 3 (Autenticación y cuentas con Spring Security + JWT)**.

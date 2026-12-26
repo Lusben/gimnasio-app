@@ -2,10 +2,13 @@ package com.gimnasio.rutina;
 
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -101,6 +104,33 @@ class RutinaFlujoLocalIntegrationTest {
                 .andExpect(jsonPath("$.ejercicios[0].series").value(4))
                 .andExpect(jsonPath("$.ejercicios[0].repeticiones").value(8))
                 .andExpect(jsonPath("$.ejercicios[0].pesoKg").value(65.0));
+
+        mockMvc.perform(patch("/api/rutinas/{id}/ejercicios/{itemId}", rutinaId, itemId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"series": 5}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pesoKg").value(65.0))
+                .andExpect(jsonPath("$.descansoSegundos").value(90))
+                .andExpect(jsonPath("$.notas").value("Controlar la bajada"));
+
+        mockMvc.perform(patch("/api/rutinas/{id}/ejercicios/{itemId}", rutinaId, itemId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"pesoKg": null, "descansoSegundos": null, "notas": null}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pesoKg").value(nullValue()))
+                .andExpect(jsonPath("$.descansoSegundos").value(nullValue()))
+                .andExpect(jsonPath("$.notas").value(nullValue()));
+
+        mockMvc.perform(get("/api/rutinas/{id}", rutinaId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ejercicios[0].series").value(5))
+                .andExpect(jsonPath("$.ejercicios[0].pesoKg").value(nullValue()))
+                .andExpect(jsonPath("$.ejercicios[0].descansoSegundos").value(nullValue()))
+                .andExpect(jsonPath("$.ejercicios[0].notas").value(nullValue()));
 
         // 5. Remove item from routine
         mockMvc.perform(delete("/api/rutinas/{id}/ejercicios/{itemId}", rutinaId, itemId))
@@ -203,6 +233,15 @@ class RutinaFlujoLocalIntegrationTest {
         mockMvc.perform(get("/api/rutinas/{id}", rutinaId))
                 .andExpect(status().isNotFound());        
         
+    }
+
+    @Test
+    void permiteCorsDesdeFrontendLocal() throws Exception {
+        mockMvc.perform(options("/api/rutinas")
+                        .header("Origin", "http://localhost:5173")
+                        .header("Access-Control-Request-Method", "POST"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"));
     }
 
     private long createRoutine(String nombre) throws Exception {
