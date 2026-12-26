@@ -47,37 +47,71 @@ Aplicación web para crear y administrar rutinas de gimnasio con ejercicios reut
 ## Recorrido de una solicitud
 
 ```text
-HTTP Request -> Controller (@Valid DTO) -> Service (@Transactional) -> Repository (JPA) -> PostgreSQL (Flyway)
+HTTP Request -> SecurityFilterChain -> JwtAuthenticationFilter -> SecurityContextHolder -> Controller (@Valid DTO) -> Service (@Transactional) -> Repository (JPA) -> PostgreSQL (Flyway)
 ```
 
 | Capa | Responsabilidad | Ejemplos |
 |---|---|---|
-| **Controller** | Expone endpoints REST, valida entrada (`@Valid`) y devuelve códigos HTTP | `RutinaController`, `EjercicioController` |
-| **Service** | Aplica reglas de negocio, controla propiedad por usuario y abre transacciones | `RutinaService`, `EjercicioService` |
-| **Repository** | Ejecuta consultas SQL/JPQL (incluyendo `JOIN FETCH` para evitar N+1) | `RutinaRepository`, `RutinaEjercicioRepository` |
-| **Flyway + PostgreSQL** | Versiona el esquema (`V1`, `V2`) y garantiza integridad (`CHECK`, `UNIQUE`, `FK`) | `V1__create_initial_schema.sql` |
+| **Security** | Valida el JWT `Authorization: Bearer`, carga el usuario en `SecurityContextHolder`, aplica roles (`USER`/`ADMIN`) y devuelve `401`/`403` en JSON (`ProblemDetail`) | `SecurityConfig`, `JwtAuthenticationFilter`, `JwtService` |
+| **Controller** | Expone endpoints REST, valida entrada (`@Valid`) y devuelve códigos HTTP | `AuthController`, `AdminController`, `RutinaController`, `EjercicioController` |
+| **Service** | Aplica reglas de negocio, controla propiedad por usuario (`CurrentUserProvider`) y abre transacciones | `AuthService`, `RutinaService`, `EjercicioService` |
+| **Repository** | Ejecuta consultas SQL/JPQL (incluyendo `JOIN FETCH` para evitar N+1) | `UsuarioRepository`, `RutinaRepository`, `RutinaEjercicioRepository` |
+| **Flyway + PostgreSQL** | Versiona el esquema (`V1`, `V2`, `V3`) y garantiza integridad (`CHECK`, `UNIQUE`, `FK`) | `V1__create_initial_schema.sql`, `V3__add_auth_columns_to_usuarios.sql` |
 
-## Endpoints disponibles (Etapa 1)
+## Variables de entorno de seguridad
 
-| Método y ruta | Acción |
-|---|---|
-| `GET /api/ejercicios` | Lista catálogo inicial + ejercicios del usuario |
-| `POST /api/ejercicios` | Crea un ejercicio personalizado |
-| `GET /api/rutinas` | Lista rutinas del usuario activo |
-| `POST /api/rutinas` | Crea una rutina nueva |
-| `GET /api/rutinas/{id}` | Devuelve el detalle de una rutina con sus ejercicios ordenados |
-| `PATCH /api/rutinas/{id}` | Renombra una rutina existente |
-| `DELETE /api/rutinas/{id}` | Elimina una rutina y sus ítems asociados |
-| `POST /api/rutinas/{id}/ejercicios` | Agrega un ejercicio con posición, series, reps, peso, descanso y notas |
-| `PATCH /api/rutinas/{id}/ejercicios/{itemId}` | Modifica configuración de un ítem sin afectar otras rutinas |
-| `DELETE /api/rutinas/{id}/ejercicios/{itemId}` | Quita un ejercicio de la rutina |
+| Variable | Uso | Nota |
+|---|---|---|
+| `JWT_SECRET` | Clave HMAC (mínimo 32 bytes UTF-8) para firmar/verificar JWT | En producción debe sobrescribirse con un secreto fuerte fuera de Git |
+| `JWT_EXPIRATION_MINUTES` | Duración del JWT en minutos (default `60`) | |
+| `APP_DEV_SEED_ENABLED` | Habilita `DevUserSeeder` en local (`false` por defecto en `application.yml`, `true` en `docker-compose.yml` y `.env.example`) | Mantener en `false` en producción |
+
+## Cómo probar Spring Security + JWT en Swagger UI
+
+1. Levantá PostgreSQL y el backend con el seeder de desarrollo habilitado:
+   ```bash
+   docker compose up -d postgres
+   APP_DEV_SEED_ENABLED=true mvn -f backend/pom.xml spring-boot:run
+   ```
+   Cuentas locales creadas por `DevUserSeeder`:
+   - Usuario estándar (`USER`): `demo@gimnasio.local` / `demo1234`
+   - Administrador (`ADMIN`): `admin@gimnasio.local` / `admin1234`
+2. Abrí `http://localhost:8080/swagger-ui.html`.
+3. **Sin token:** probá `GET /api/auth/me` o `GET /api/rutinas` -> responde `401 Unauthorized` (`ProblemDetail`).
+4. **Obtener token:** ejecutá `POST /api/auth/login` (con `demo@gimnasio.local` / `demo1234`) o `POST /api/auth/register` y copiá el valor de `accessToken` (sin la palabra `Bearer`).
+5. **Autorizar en Swagger:** hacé clic en el botón **Authorize**, pegá el token y confirmá.
+6. **Con token `USER`:** repetí `GET /api/auth/me` (`200 OK` con tu `id`, `email` y `rol: "USER"`) y `GET /api/rutinas` (`200 OK`).
+7. **Ruta restringida (`ROLE_ADMIN`):** probá `GET /api/admin/resumen` con el token `USER` -> responde `403 Forbidden`. Luego iniciá sesión con `admin@gimnasio.local` / `admin1234`, reemplazá el token en **Authorize** y repetí -> responde `200 OK`.
+
+## Endpoints disponibles
+
+| Método y ruta | Acceso | Acción |
+|---|---|---|
+| `POST /api/auth/register` | Público | Registra un usuario nuevo (`USER`) y devuelve JWT Bearer |
+| `POST /api/auth/login` | Público | Autentica con email y contraseña y devuelve JWT Bearer |
+| `GET /api/auth/me` | Autenticado | Devuelve el usuario reconocido desde el JWT |
+| `GET /api/admin/resumen` | `ADMIN` | Devuelve conteos globales de usuarios, rutinas y ejercicios |
+| `GET /api/ejercicios` | Autenticado | Lista catálogo inicial + ejercicios propios del usuario |
+| `POST /api/ejercicios` | Autenticado | Crea un ejercicio personalizado |
+| `GET /api/rutinas` | Autenticado | Lista rutinas del usuario activo |
+| `POST /api/rutinas` | Autenticado | Crea una rutina nueva |
+| `GET /api/rutinas/{id}` | Autenticado | Devuelve el detalle de una rutina propia con sus ejercicios ordenados |
+| `PATCH /api/rutinas/{id}` | Autenticado | Renombra una rutina propia existente |
+| `DELETE /api/rutinas/{id}` | Autenticado | Elimina una rutina propia y sus ítems asociados |
+| `POST /api/rutinas/{id}/ejercicios` | Autenticado | Agrega un ejercicio con posición, series, reps, peso, descanso y notas |
+| `PATCH /api/rutinas/{id}/ejercicios/{itemId}` | Autenticado | Modifica configuración de un ítem sin afectar otras rutinas |
+| `DELETE /api/rutinas/{id}/ejercicios/{itemId}` | Autenticado | Quita un ejercicio de la rutina |
+| `GET /actuator/health` | Público | Estado del servicio (usado por healthcheck de Docker) |
 
 ## Decisiones clave
 
-- **Usuario semilla en Etapa 1 (`CurrentUserProvider`):** todas las consultas ya filtran por `usuario_id = 1` para conectar Spring Security en Etapa 3 sin rehacer migraciones ni repositorios.
+- **`CurrentUserProvider` conectado a `SecurityContextHolder`:** lee el `AuthenticatedUser` cargado por `JwtAuthenticationFilter`; todas las consultas de rutinas y ejercicios filtran por ese `usuario_id`.
+- **`401` vs `403`:** `AuthenticationEntryPoint` responde `401` cuando falta el token o es inválido; `AccessDeniedHandler` responde `403` cuando el usuario está autenticado pero no tiene el rol requerido.
 - **`ddl-auto: validate`:** Hibernate valida las entidades contra Flyway en lugar de modificar tablas silenciosamente.
 - **Integridad referencial:** `rutina_ejercicios.ejercicio_id` usa `ON DELETE RESTRICT` y `(rutina_id, posicion)` tiene restricción `UNIQUE`.
 
-## Siguiente paso
+## Pendientes de Etapa 3
 
-Las etapas 1 (backend local) y 2 (frontend responsive + creación de ejercicios personalizados + stack Docker Compose) están completas. Revisar [PLAN_APP_GIMNASIO.md](PLAN_APP_GIMNASIO.md) para avanzar con la **Etapa 3 (Autenticación y cuentas con Spring Security + JWT)**.
+- Integrar el flujo de autenticación en el frontend React (`frontend/`).
+- Migrar el transporte del JWT desde `Authorization: Bearer` a una cookie `HttpOnly` y configurar protección CSRF.
+- Revisar [PLAN_APP_GIMNASIO.md](PLAN_APP_GIMNASIO.md) para el roadmap completo.
