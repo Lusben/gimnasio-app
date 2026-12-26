@@ -315,18 +315,24 @@ label {
   margin: 0;
 }
 
-/* Desktop layout: sidebar + side-by-side media & exercise config */
+/* Tablet layout: side-by-side media & exercise config while sidebar stays stacked */
 @media (min-width: 768px) {
-  .layout {
-    grid-template-columns: 270px minmax(0, 1fr);
-    align-items: start;
-  }
-
   .exercise-card {
     grid-template-columns: 220px minmax(0, 1fr);
     align-items: start;
   }
+}
 
+/* Small desktop layout: add persistent sidebar while keeping 2-column inputs */
+@media (min-width: 960px) {
+  .layout {
+    grid-template-columns: 270px minmax(0, 1fr);
+    align-items: start;
+  }
+}
+
+/* Wide desktop layout: expand exercise config fields to 4 columns */
+@media (min-width: 1080px) {
   .field-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
