@@ -1,0 +1,15 @@
+package com.gimnasio.auth.dto;
+
+import com.gimnasio.usuario.Rol;
+import com.gimnasio.usuario.Usuario;
+
+public record UsuarioResponse(Long id, String email, String nombre, Rol rol) {
+
+    public static UsuarioResponse from(Usuario usuario) {
+        return new UsuarioResponse(
+                usuario.getId(),
+                usuario.getEmail(),
+                usuario.getNombre(),
+                usuario.getRol());
+    }
+}

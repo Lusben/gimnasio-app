@@ -28,13 +28,16 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gimnasio}
       SERVER_PORT: 8080
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+      JWT_SECRET: ${JWT_SECRET:-dev-only-change-me-in-prod-at-least-32-bytes-secret}
+      JWT_EXPIRATION_MINUTES: ${JWT_EXPIRATION_MINUTES:-60}
+      APP_DEV_SEED_ENABLED: ${APP_DEV_SEED_ENABLED:-true}
     ports:
       - "${SERVER_PORT:-8080}:8080"
     depends_on:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/ejercicios > /dev/null || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health > /dev/null || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 12
