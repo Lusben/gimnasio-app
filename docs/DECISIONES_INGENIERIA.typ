@@ -180,7 +180,7 @@
     (
       [*Etapa 3*\ Cuenta y permisos],
       [Proteger la aplicación con inicio de sesión, roles y separación estricta entre los datos de cada usuario.],
-      badge("En progreso", bg: warn-bg, fg: warn-text, bd: warn-border),
+      badge("Completada · PR #3", bg: ok-bg, fg: ok-text, bd: ok-border),
     ),
     (
       [*Etapa 4*\ Despliegue y operación],
@@ -509,6 +509,12 @@ en base de datos y protegida en una cookie `HttpOnly` que JavaScript no puede le
   "Decisión tomada: Variante A (Access Token corto + Refresh Token en cookie HttpOnly)",
   [*T4* incorporó la tabla `refresh_tokens` en `V4`. PostgreSQL guarda el hash del token de renovación. El navegador envía el original en una cookie `HttpOnly`. Al renovar, el servidor exige protección *CSRF* y reemplaza el token usado.],
   [*T3* mantiene el JWT en memoria. Tras una recarga, React intenta recuperar la sesión. Si la renovación devuelve otra cuenta, no repite la operación. Al salir se ocultan los datos; si el servidor no confirma el cierre, la interfaz advierte que la cuenta puede seguir activa y permite reintentar.],
+)
+
+#decision(
+  "Cierre multi-pestaña y concurrencia (sessionId, Web Locks y bloqueos en PostgreSQL)",
+  [Cada registro, login y renovación devuelve un `sessionId` (un identificador UUID no secreto de la familia de renovación) que React envía al cerrar sesión. Las pestañas coordinan los cambios de cookie mediante *Web Locks* (o una cola local si el navegador no los ofrece) y avisan reemplazos con *BroadcastChannel*. En PostgreSQL, las operaciones de renovación, cierre, login y cambio de contraseña bloquean la fila del usuario, ejecutando *BCrypt* fuera del bloqueo, y el cambio de contraseña conserva la cookie si pertenece a otra cuenta activa.],
+  [Evita que un cierre lento o reintentado revoque una sesión nueva abierta en otra pestaña, impide que un login o rotación simultáneos sobrevivan a un cambio de contraseña y evita mantener bloqueada la fila del usuario mientras se calcula el hash de la clave.],
 )
 
 #nota(
