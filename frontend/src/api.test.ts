@@ -233,6 +233,33 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
     expect(new Headers(afterPwdInit?.headers).get('Authorization')).toBeNull();
   });
 
+  it('no reenvía la creación con la cuenta de otra pestaña al renovar', async () => {
+    document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
+    const onExpired = vi.fn();
+    setOnSessionExpired(onExpired);
+    const otraCuenta = makeAuthResponse('token-b', 'b@gimnasio.local');
+    otraCuenta.usuario.id = 2;
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-a')))
+      .mockResolvedValueOnce(jsonResponse({}, 401))
+      .mockResolvedValueOnce(jsonResponse(otraCuenta))
+      .mockResolvedValueOnce(jsonResponse([]));
+
+    await api.restaurarSesion();
+    await expect(api.crearRutina('Privada')).rejects.toThrow('Tu sesión expiró');
+    expect(onExpired).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/rutinas')).toHaveLength(1);
+    await api.listarRutinas();
+    expect(new Headers(fetchMock.mock.calls[3][1]?.headers).has('Authorization')).toBe(false);
+  });
+
+  it('propaga fallos HTTP y de red al cerrar sesión', async () => {
+    document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
+    fetchMock.mockResolvedValueOnce(jsonResponse({}, 503)).mockRejectedValueOnce(new Error('Sin red'));
+    await expect(api.logout()).rejects.toThrow('503');
+    await expect(api.logout()).rejects.toThrow('Sin red');
+  });
+
   it('logout envía X-XSRF-TOKEN, limpia accessToken y descarta un refresh en vuelo via authEpoch', async () => {
     document.cookie = 'XSRF-TOKEN=csrf-logout; path=/';
     fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-inicial')));

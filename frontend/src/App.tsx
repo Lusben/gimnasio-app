@@ -21,6 +21,7 @@ export function App() {
   const [avisoAuth, setAvisoAuth] = useState<string | null>(null);
   const [errorConexionAuth, setErrorConexionAuth] = useState<string | null>(null);
   const [mostrarCambioPassword, setMostrarCambioPassword] = useState(false);
+  const [falloCierre, setFalloCierre] = useState(false);
   const [cerrandoSesion, setCerrandoSesion] = useState(false);
 
   const [rutinas, setRutinas] = useState<RutinaResumen[]>([]);
@@ -193,6 +194,9 @@ export function App() {
     setAvisoAuth(null);
     try {
       await api.logout();
+      setFalloCierre(false);
+    } catch {
+      setFalloCierre(true);
     } finally {
       setCerrandoSesion(false);
     }
@@ -410,7 +414,16 @@ export function App() {
         )}
       </header>
 
-      {verificandoSesion ? (
+      {cerrandoSesion ? (
+        <p className="loading-state">Cerrando sesión...</p>
+      ) : falloCierre ? (
+        <div className="banner-error" role="alert">
+          <span>No se pudo cerrar la sesión. La cuenta puede seguir activa en este navegador.</span>
+          <button type="button" className="btn-secondary" onClick={() => void handleLogout()}>
+            Reintentar
+          </button>
+        </div>
+      ) : verificandoSesion ? (
         <p className="loading-state">Verificando sesión...</p>
       ) : !usuario ? (
         <AuthScreen

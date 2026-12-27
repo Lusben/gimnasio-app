@@ -545,6 +545,22 @@ describe('App — autenticación y sesión', () => {
     expect(screen.queryByDisplayValue('Empuje A')).not.toBeInTheDocument();
   });
 
+  it('oculta los datos y permite reintentar un cierre fallido antes de mostrar el acceso', async () => {
+    const user = userEvent.setup();
+    mockedApi.restaurarSesion.mockResolvedValueOnce(defaultSession);
+    mockedApi.logout.mockRejectedValueOnce(new Error('Sin red')).mockResolvedValueOnce(undefined);
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+    await user.click(screen.getByRole('button', { name: 'Cerrar sesión' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo cerrar la sesión');
+    expect(screen.queryByDisplayValue('Empuje A')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Iniciar sesión' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+    expect(mockedApi.logout).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole('tab', { name: 'Iniciar sesión' })).toBeInTheDocument();
+  });
+
   it('limpia las rutinas de pantalla y vuelve a login al cerrar sesión', async () => {
     const user = userEvent.setup();
     mockedApi.restaurarSesion.mockResolvedValueOnce(defaultSession);

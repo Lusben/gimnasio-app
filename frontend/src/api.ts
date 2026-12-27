@@ -29,7 +29,7 @@ interface RequestOptions {
 }
 
 // Keep the Access JWT strictly in memory (never localStorage, sessionStorage, or IndexedDB).
-let accessToken: string | null = null;
+let session: AuthResponse | null = null;
 let refreshInFlight: Promise<AuthResponse | null> | null = null;
 let refreshInFlightEpoch: number | null = null;
 let authEpoch = 0;
@@ -40,7 +40,7 @@ export function setOnSessionExpired(handler: (() => void) | null): void {
 }
 
 export function resetAuthStateForTests(): void {
-  accessToken = null;
+  session = null;
   refreshInFlight = null;
   refreshInFlightEpoch = null;
   authEpoch = 0;
@@ -114,7 +114,7 @@ async function doRefresh(epochAtStart: number): Promise<AuthResponse | null> {
 
   if (response.status === 401 || response.status === 403) {
     if (epochAtStart === authEpoch) {
-      accessToken = null;
+      session = null;
     }
     return null;
   }
@@ -129,7 +129,10 @@ async function doRefresh(epochAtStart: number): Promise<AuthResponse | null> {
     return null;
   }
 
-  accessToken = data.accessToken;
+  if (session && data.usuario?.id !== session.usuario.id) {
+    return null;
+  }
+  session = data;
   return data;
 }
 
@@ -151,7 +154,8 @@ function refreshSingleFlight(): Promise<AuthResponse | null> {
 
 function handleExpiredSession(epochAtStart: number): never {
   if (epochAtStart === authEpoch) {
-    accessToken = null;
+    authEpoch += 1;
+    session = null;
     onSessionExpiredHandler?.();
   }
   throw new Error(SESSION_EXPIRED_MESSAGE);
@@ -174,8 +178,8 @@ async function request<T>(
   if (init.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  if (auth && accessToken) {
-    headers.set('Authorization', `Bearer ${accessToken}`);
+  if (auth && session?.accessToken) {
+    headers.set('Authorization', `Bearer ${session.accessToken}`);
   }
 
   const response = await fetch(`${API_BASE}${path}`, {
@@ -196,7 +200,7 @@ async function request<T>(
       }
     }
 
-    if (!retried) {
+    if (!retried && session && epochAtStart === authEpoch) {
       const refreshed = await refreshSingleFlight();
       if (refreshed?.accessToken && epochAtStart === authEpoch) {
         return request<T>(path, init, { ...options, retried: true });
@@ -229,7 +233,7 @@ export const api = {
       { auth: false, includeCredentials: true }
     );
     authEpoch += 1;
-    accessToken = data.accessToken;
+    session = data;
     return data;
   },
 
@@ -243,7 +247,7 @@ export const api = {
       { auth: false, includeCredentials: true }
     );
     authEpoch += 1;
-    accessToken = data.accessToken;
+    session = data;
     return data;
   },
 
@@ -261,21 +265,20 @@ export const api = {
       }
     );
     authEpoch += 1;
-    accessToken = null;
+    session = null;
   },
 
   logout: async (): Promise<void> => {
     authEpoch += 1;
-    accessToken = null;
-    try {
-      const xsrf = await ensureCsrfToken();
-      await fetch(`${API_BASE}/api/auth/logout`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: xsrf ? { 'X-XSRF-TOKEN': xsrf } : undefined,
-      });
-    } catch {
-      // Local session is already cleared; ignore network errors during best-effort logout.
+    session = null;
+    const xsrf = await ensureCsrfToken();
+    const response = await fetch(`${API_BASE}/api/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: xsrf ? { 'X-XSRF-TOKEN': xsrf } : undefined,
+    });
+    if (!response.ok) {
+      throw new Error(await extractErrorMessage(response));
     }
   },
 
