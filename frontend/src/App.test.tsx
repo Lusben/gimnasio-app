@@ -1,13 +1,27 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
-import { api } from './api';
+import { api, setOnExternalSessionStarted, setOnSessionExpired } from './api';
 import { EjercicioMedia } from './components/EjercicioMedia';
-import type { RutinaDetalle, RutinaEjercicio } from './types';
+import type { AuthResponse, RutinaDetalle, RutinaEjercicio } from './types';
+
+let sessionExpiredCallback: (() => void) | null = null;
+let externalSessionStartedCallback: (() => void) | null = null;
 
 vi.mock('./api', () => ({
+  setOnSessionExpired: vi.fn((handler: (() => void) | null) => {
+    sessionExpiredCallback = handler;
+  }),
+  setOnExternalSessionStarted: vi.fn((handler: (() => void) | null) => {
+    externalSessionStartedCallback = handler;
+  }),
   api: {
+    restaurarSesion: vi.fn(),
+    login: vi.fn(),
+    registrar: vi.fn(),
+    logout: vi.fn(),
+    cambiarPassword: vi.fn(),
     listarEjercicios: vi.fn(),
     crearEjercicio: vi.fn(),
     listarRutinas: vi.fn(),
@@ -23,9 +37,23 @@ vi.mock('./api', () => ({
 
 const mockedApi = vi.mocked(api);
 
+const defaultSession: AuthResponse & { sessionId: string } = {
+  accessToken: 'token-test',
+  sessionId: '00000000-0000-4000-8000-000000000001',
+  tokenType: 'Bearer',
+  expiresInSeconds: 900,
+  usuario: {
+    id: 1,
+    email: 'ana@gimnasio.local',
+    nombre: 'Ana',
+    rol: 'USER',
+  },
+};
+
 describe('App — pantalla de rutina responsive', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockedApi.restaurarSesion.mockResolvedValue(defaultSession);
     mockedApi.listarEjercicios.mockResolvedValue([
       { id: 1, nombre: 'Press de banca', medioUrl: null, medioTipo: null, catalogo: true },
     ]);
@@ -404,5 +432,346 @@ describe('App — pantalla de rutina responsive', () => {
     } finally {
       window.matchMedia = originalMatchMedia;
     }
+  });
+});
+
+describe('App — autenticación y sesión', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionExpiredCallback = null;
+    externalSessionStartedCallback = null;
+    mockedApi.listarEjercicios.mockResolvedValue([
+      { id: 1, nombre: 'Press de banca', medioUrl: null, medioTipo: null, catalogo: true },
+    ]);
+    mockedApi.listarRutinas.mockResolvedValue([{ id: 10, nombre: 'Empuje A' }]);
+    mockedApi.obtenerRutina.mockResolvedValue({
+      id: 10,
+      nombre: 'Empuje A',
+      ejercicios: [],
+    });
+  });
+
+  it('muestra la pantalla de acceso sin alerta de error cuando no hay sesión previa', async () => {
+    mockedApi.restaurarSesion.mockResolvedValueOnce(null);
+
+    render(<App />);
+
+    expect(await screen.findByRole('tab', { name: 'Iniciar sesión' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(mockedApi.listarRutinas).not.toHaveBeenCalled();
+    expect(mockedApi.listarEjercicios).not.toHaveBeenCalled();
+  });
+
+  it('permite iniciar sesión, muestra el usuario en el header y carga sus rutinas', async () => {
+    const user = userEvent.setup();
+    mockedApi.restaurarSesion.mockResolvedValueOnce(null);
+    mockedApi.login.mockResolvedValueOnce(defaultSession);
+
+    render(<App />);
+    await screen.findByRole('tab', { name: 'Iniciar sesión' });
+
+    await user.type(screen.getByLabelText('Email'), 'ana@gimnasio.local');
+    await user.type(screen.getByLabelText('Contraseña'), 'password123');
+    await user.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
+
+    await waitFor(() => {
+      expect(mockedApi.login).toHaveBeenCalledWith({
+        email: 'ana@gimnasio.local',
+        password: 'password123',
+      });
+    });
+
+    expect(await screen.findByText('Ana')).toBeInTheDocument();
+    expect(screen.getByText('ana@gimnasio.local')).toBeInTheDocument();
+    expect(await screen.findByDisplayValue('Empuje A')).toBeInTheDocument();
+  });
+
+  it('permite crear una cuenta nueva y entrar a la aplicación', async () => {
+    const user = userEvent.setup();
+    mockedApi.restaurarSesion.mockResolvedValueOnce(null);
+    mockedApi.registrar.mockResolvedValueOnce({
+      ...defaultSession,
+      usuario: {
+        id: 2,
+        email: 'luis@gimnasio.local',
+        nombre: 'Luis',
+        rol: 'USER',
+      },
+    });
+
+    render(<App />);
+    await user.click(await screen.findByRole('tab', { name: 'Crear cuenta' }));
+
+    await user.type(screen.getByLabelText('Nombre'), 'Luis');
+    await user.type(screen.getByLabelText('Email'), 'luis@gimnasio.local');
+    await user.type(screen.getByLabelText('Contraseña'), 'claveSegura123');
+    await user.click(screen.getByRole('button', { name: 'Crear cuenta' }));
+
+    await waitFor(() => {
+      expect(mockedApi.registrar).toHaveBeenCalledWith({
+        email: 'luis@gimnasio.local',
+        nombre: 'Luis',
+        password: 'claveSegura123',
+      });
+    });
+
+    expect(await screen.findByText('Luis')).toBeInTheDocument();
+    expect(screen.getByText('luis@gimnasio.local')).toBeInTheDocument();
+  });
+
+  it('mantiene la sesión si falla el cambio de contraseña y vuelve a login al actualizarla', async () => {
+    const user = userEvent.setup();
+    mockedApi.restaurarSesion.mockResolvedValueOnce(defaultSession);
+    mockedApi.cambiarPassword
+      .mockRejectedValueOnce(new Error('La contraseña actual es incorrecta'))
+      .mockResolvedValueOnce(undefined);
+
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+
+    await user.click(screen.getByRole('button', { name: 'Cambiar contraseña' }));
+    await user.type(screen.getByLabelText('Contraseña actual'), 'incorrecta');
+    await user.type(screen.getByLabelText('Nueva contraseña'), 'nuevaClave123');
+    await user.type(screen.getByLabelText('Confirmar nueva contraseña'), 'nuevaClave123');
+    await user.click(screen.getByRole('button', { name: 'Guardar contraseña' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'La contraseña actual es incorrecta'
+    );
+    expect(screen.getByDisplayValue('Empuje A')).toBeInTheDocument();
+
+    await user.clear(screen.getByLabelText('Contraseña actual'));
+    await user.type(screen.getByLabelText('Contraseña actual'), 'claveActual123');
+    await user.click(screen.getByRole('button', { name: 'Guardar contraseña' }));
+
+    expect(await screen.findByRole('tab', { name: 'Iniciar sesión' })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Contraseña actualizada. Iniciá sesión con tu nueva contraseña.'
+    );
+    expect(screen.queryByDisplayValue('Empuje A')).not.toBeInTheDocument();
+  });
+
+  it('impide cerrar sesión u ocultar el panel mientras se guarda la contraseña', async () => {
+    const user = userEvent.setup();
+    let rechazarCambio!: (error: Error) => void;
+    mockedApi.restaurarSesion.mockResolvedValueOnce(defaultSession);
+    mockedApi.cambiarPassword.mockReturnValueOnce(new Promise((_, reject) => {
+      rechazarCambio = reject;
+    }));
+
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+    const abrirPanel = screen.getByRole('button', { name: 'Cambiar contraseña' });
+    const cerrarSesion = screen.getByRole('button', { name: 'Cerrar sesión' });
+    await user.click(abrirPanel);
+    await user.type(screen.getByLabelText('Contraseña actual'), 'claveActual123');
+    await user.type(screen.getByLabelText('Nueva contraseña'), 'nuevaClave123');
+    await user.type(screen.getByLabelText('Confirmar nueva contraseña'), 'nuevaClave123');
+    await user.click(screen.getByRole('button', { name: 'Guardar contraseña' }));
+
+    expect(abrirPanel).toBeDisabled();
+    expect(cerrarSesion).toBeDisabled();
+    await user.click(cerrarSesion);
+    expect(mockedApi.logout).not.toHaveBeenCalled();
+
+    await act(async () => rechazarCambio(new Error('No se pudo actualizar la contraseña.')));
+    expect(screen.getByRole('alert')).toHaveTextContent('No se pudo actualizar la contraseña.');
+    expect(cerrarSesion).toBeEnabled();
+    expect(abrirPanel).toBeEnabled();
+  });
+
+  it('no anuncia un cambio de contraseña tardío ni cierra la cuenta que entró después', async () => {
+    const user = userEvent.setup();
+    let resolverCambio!: () => void;
+    mockedApi.restaurarSesion.mockResolvedValueOnce(defaultSession);
+    mockedApi.cambiarPassword.mockReturnValueOnce(new Promise((resolve) => {
+      resolverCambio = resolve;
+    }));
+    mockedApi.login.mockResolvedValueOnce({
+      ...defaultSession,
+      usuario: { id: 2, email: 'b@gimnasio.local', nombre: 'Beto', rol: 'USER' },
+    });
+
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+    await user.click(screen.getByRole('button', { name: 'Cambiar contraseña' }));
+    await user.type(screen.getByLabelText('Contraseña actual'), 'claveActual123');
+    await user.type(screen.getByLabelText('Nueva contraseña'), 'nuevaClave123');
+    await user.type(screen.getByLabelText('Confirmar nueva contraseña'), 'nuevaClave123');
+    await user.click(screen.getByRole('button', { name: 'Guardar contraseña' }));
+
+    act(() => sessionExpiredCallback?.());
+    await user.type(screen.getByLabelText('Email'), 'b@gimnasio.local');
+    await user.type(screen.getByLabelText('Contraseña'), 'password123');
+    await user.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
+    await screen.findByText('b@gimnasio.local');
+
+    await act(async () => resolverCambio());
+    expect(screen.getByText('b@gimnasio.local')).toBeInTheDocument();
+    expect(screen.queryByText(/Contraseña actualizada/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cerrar sesión' })).toBeEnabled();
+  });
+
+  it('mantiene ocultos los datos y el acceso hasta que termine el cierre', async () => {
+    let resolverCierre!: () => void;
+    mockedApi.restaurarSesion.mockResolvedValueOnce(defaultSession);
+    mockedApi.logout.mockReturnValueOnce(new Promise((resolve) => {
+      resolverCierre = resolve;
+    }));
+
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar sesión' }));
+
+    expect(screen.getByText('Cerrando sesión...')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Cuenta activa')).not.toBeInTheDocument();
+    expect(screen.queryByText('ana@gimnasio.local')).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Empuje A')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Iniciar sesión' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Crear cuenta' })).not.toBeInTheDocument();
+    expect(mockedApi.logout).toHaveBeenCalledTimes(1);
+
+    await act(async () => resolverCierre());
+    expect(screen.getByRole('tab', { name: 'Iniciar sesión' })).toBeInTheDocument();
+  });
+
+  it('oculta los datos y permite reintentar un cierre fallido antes de mostrar el acceso', async () => {
+    const user = userEvent.setup();
+    mockedApi.restaurarSesion.mockResolvedValueOnce(defaultSession);
+    mockedApi.logout.mockRejectedValueOnce(new Error('Sin red')).mockResolvedValueOnce(undefined);
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+    await user.click(screen.getByRole('button', { name: 'Cerrar sesión' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo cerrar la sesión');
+    expect(screen.queryByDisplayValue('Empuje A')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Iniciar sesión' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }));
+    expect(mockedApi.logout).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole('tab', { name: 'Iniciar sesión' })).toBeInTheDocument();
+  });
+
+  it('oculta Reintentar de cierre fallido y muestra aviso si otra pestaña inició sesión nueva', async () => {
+    const user = userEvent.setup();
+    mockedApi.restaurarSesion.mockResolvedValueOnce(defaultSession);
+    mockedApi.logout.mockRejectedValueOnce(new Error('Sin red'));
+
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+    await user.click(screen.getByRole('button', { name: 'Cerrar sesión' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo cerrar la sesión');
+    expect(setOnExternalSessionStarted).toHaveBeenCalled();
+
+    act(() => {
+      externalSessionStartedCallback?.();
+    });
+
+    expect(screen.queryByRole('button', { name: 'Reintentar' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Iniciar sesión' })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Otra pestaña inició una sesión nueva en este navegador.'
+    );
+  });
+
+  it.each([false, true])('muestra el aviso si el reemplazo llega durante el cierre fallido (reintento: %s)', async (retry) => {
+    mockedApi.restaurarSesion.mockResolvedValueOnce(defaultSession);
+    if (retry) mockedApi.logout.mockRejectedValueOnce(new Error('Sin red'));
+    let rechazarCierre!: (error: Error) => void;
+    mockedApi.logout.mockReturnValueOnce(new Promise((_, reject) => { rechazarCierre = reject; }));
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar sesión' }));
+    if (retry) fireEvent.click(await screen.findByRole('button', { name: 'Reintentar' }));
+
+    expect(screen.getByText('Cerrando sesión...')).toBeInTheDocument();
+    expect(mockedApi.logout).toHaveBeenCalledTimes(retry ? 2 : 1);
+    expect(externalSessionStartedCallback).toBeTypeOf('function');
+    act(() => externalSessionStartedCallback?.());
+    await act(async () => rechazarCierre(new Error('Sin red')));
+
+    expect(screen.queryByRole('button', { name: 'Reintentar' })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Iniciar sesión' })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Otra pestaña inició una sesión nueva');
+  });
+
+  it('limpia las rutinas de pantalla y vuelve a login al cerrar sesión', async () => {
+    const user = userEvent.setup();
+    mockedApi.restaurarSesion.mockResolvedValueOnce(defaultSession);
+    mockedApi.logout.mockResolvedValueOnce(undefined);
+
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+
+    await user.click(screen.getByRole('button', { name: 'Cerrar sesión' }));
+
+    await waitFor(() => {
+      expect(mockedApi.logout).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByRole('tab', { name: 'Iniciar sesión' })).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Empuje A')).not.toBeInTheDocument();
+    expect(screen.queryByText('ana@gimnasio.local')).not.toBeInTheDocument();
+  });
+
+  it('limpia el estado y muestra aviso cuando expira la sesión', async () => {
+    mockedApi.restaurarSesion.mockResolvedValueOnce(defaultSession);
+
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+    expect(setOnSessionExpired).toHaveBeenCalled();
+
+    act(() => {
+      sessionExpiredCallback?.();
+    });
+
+    expect(await screen.findByRole('tab', { name: 'Iniciar sesión' })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Tu sesión expiró. Iniciá sesión nuevamente.'
+    );
+    expect(screen.queryByDisplayValue('Empuje A')).not.toBeInTheDocument();
+  });
+
+  it('ignora una creación de rutina obsoleta del usuario anterior si cierra sesión y entra otro usuario', async () => {
+    const user = userEvent.setup();
+    let resolverCrearRutinaA!: (value: { id: number; nombre: string }) => void;
+    mockedApi.restaurarSesion.mockResolvedValueOnce(defaultSession);
+    mockedApi.crearRutina.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolverCrearRutinaA = resolve;
+      })
+    );
+    mockedApi.logout.mockResolvedValueOnce(undefined);
+
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+
+    await user.type(screen.getByLabelText('Nombre de nueva rutina'), 'Rutina Privada A');
+    await user.click(screen.getByRole('button', { name: 'Crear' }));
+
+    await user.click(screen.getByRole('button', { name: 'Cerrar sesión' }));
+    await screen.findByRole('tab', { name: 'Iniciar sesión' });
+
+    mockedApi.login.mockResolvedValueOnce({
+      ...defaultSession,
+      usuario: { id: 2, email: 'b@gimnasio.local', nombre: 'Beto', rol: 'USER' },
+    });
+    mockedApi.listarRutinas.mockResolvedValueOnce([{ id: 20, nombre: 'Rutina de B' }]);
+    mockedApi.obtenerRutina.mockResolvedValueOnce({
+      id: 20,
+      nombre: 'Rutina de B',
+      ejercicios: [],
+    });
+
+    await user.type(screen.getByLabelText('Email'), 'b@gimnasio.local');
+    await user.type(screen.getByLabelText('Contraseña'), 'password123');
+    await user.click(screen.getByRole('button', { name: 'Iniciar sesión' }));
+    await screen.findByDisplayValue('Rutina de B');
+
+    await act(async () => {
+      resolverCrearRutinaA({ id: 99, nombre: 'Rutina Privada A' });
+    });
+
+    expect(screen.queryByRole('button', { name: 'Rutina Privada A' })).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('Rutina de B')).toBeInTheDocument();
   });
 });

@@ -1,17 +1,28 @@
 package com.gimnasio.common;
 
+import com.gimnasio.security.AuthenticatedUser;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 
 /**
- * Provides the active user id for the current request.
- * Stage 1 uses the seeded demo user (id = 1); Stage 3 replaces this with Spring Security.
+ * Provides the active authenticated user for the current request from Spring SecurityContextHolder.
  */
 @Component
 public class CurrentUserProvider {
 
-    public static final long DEMO_USER_ID = 1L;
+    public AuthenticatedUser getCurrentUser() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null
+                || !authentication.isAuthenticated()
+                || !(authentication.getPrincipal() instanceof AuthenticatedUser user)) {
+            throw new AccessDeniedException("No authenticated user in security context");
+        }
+        return user;
+    }
 
     public Long getCurrentUserId() {
-        return DEMO_USER_ID;
+        return getCurrentUser().id();
     }
 }

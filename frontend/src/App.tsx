@@ -1,20 +1,36 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { api } from './api';
+import { api, setOnExternalSessionStarted, setOnSessionExpired } from './api';
+import { AuthScreen } from './components/AuthScreen';
+import { CambiarPasswordPanel } from './components/CambiarPasswordPanel';
 import { CrearEjercicioForm } from './components/CrearEjercicioForm';
 import { EjercicioCard } from './components/EjercicioCard';
 import type {
   ActualizarEjercicioPayload,
+  AuthResponse,
+  CambiarPasswordPayload,
   CrearEjercicioPayload,
   Ejercicio,
   RutinaDetalle,
   RutinaResumen,
+  Usuario,
 } from './types';
 
 export function App() {
+  const [usuario, setUsuario] = useState<Usuario | null>(null);
+  const [verificandoSesion, setVerificandoSesion] = useState(true);
+  const [avisoAuth, setAvisoAuth] = useState<string | null>(null);
+  const [errorConexionAuth, setErrorConexionAuth] = useState<string | null>(null);
+  const [mostrarCambioPassword, setMostrarCambioPassword] = useState(false);
+  const [falloCierre, setFalloCierre] = useState(false);
+  const estadoCierreRef = useRef<'fallido' | 'reemplazado' | null>(null);
+  const [cerrandoSesion, setCerrandoSesion] = useState(false);
+  const [cambiandoPassword, setCambiandoPassword] = useState(false);
+  const authMutationRef = useRef<'password' | 'logout' | null>(null);
+
   const [rutinas, setRutinas] = useState<RutinaResumen[]>([]);
   const [ejercicios, setEjercicios] = useState<Ejercicio[]>([]);
   const [rutinaActiva, setRutinaActiva] = useState<RutinaDetalle | null>(null);
-  const [cargando, setCargando] = useState(true);
+  const [cargando, setCargando] = useState(false);
   const [errorGlobal, setErrorGlobal] = useState<string | null>(null);
   const [accionReintento, setAccionReintento] = useState<(() => void) | null>(null);
 
@@ -35,6 +51,33 @@ export function App() {
 
   const detalleRequestIdRef = useRef(0);
   const rutinaSolicitadaRef = useRef<number | null>(null);
+  const sessionEpochRef = useRef(0);
+  const bootstrapIdRef = useRef(0);
+
+  const limpiarEstadoUsuario = useCallback(() => {
+    sessionEpochRef.current += 1;
+    detalleRequestIdRef.current += 1;
+    rutinaSolicitadaRef.current = null;
+    setRutinas([]);
+    setEjercicios([]);
+    setRutinaActiva(null);
+    setNuevaRutina('');
+    setNombreEdicion('');
+    setEjercicioId('');
+    setSeries('3');
+    setRepeticiones('10');
+    setPesoKg('');
+    setDescansoSegundos('');
+    setNotas('');
+    setCreandoRutina(false);
+    setRenombrandoRutina(false);
+    setEliminandoRutina(false);
+    setAgregandoEjercicio(false);
+    setErrorGlobal(null);
+    setAccionReintento(null);
+    setMostrarCambioPassword(false);
+    setCargando(false);
+  }, []);
 
   const cargarDetalle = useCallback(async (id: number) => {
     rutinaSolicitadaRef.current = id;
@@ -91,57 +134,173 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    setOnSessionExpired(() => {
+      limpiarEstadoUsuario();
+      setUsuario(null);
+      setAvisoAuth('Tu sesión expiró. Iniciá sesión nuevamente.');
+    });
+    setOnExternalSessionStarted(() => {
+      if (authMutationRef.current === 'logout' || estadoCierreRef.current === 'fallido') {
+        estadoCierreRef.current = 'reemplazado';
+        setFalloCierre(false);
+        setAvisoAuth('Otra pestaña inició una sesión nueva en este navegador.');
+      }
+    });
+    return () => {
+      setOnSessionExpired(null);
+      setOnExternalSessionStarted(null);
+    };
+  }, [limpiarEstadoUsuario]);
+
+  const verificarSesion = useCallback(async () => {
+    const bootstrapId = ++bootstrapIdRef.current;
+    setVerificandoSesion(true);
+    setErrorConexionAuth(null);
+    try {
+      const session = await api.restaurarSesion();
+      if (bootstrapId !== bootstrapIdRef.current) return;
+      if (session) {
+        setUsuario(session.usuario);
+        await cargarInicial();
+      } else {
+        limpiarEstadoUsuario();
+        setUsuario(null);
+      }
+    } catch (err) {
+      if (bootstrapId !== bootstrapIdRef.current) return;
+      limpiarEstadoUsuario();
+      setUsuario(null);
+      setErrorConexionAuth(
+        err instanceof Error ? err.message : 'No se pudo conectar con el servidor.'
+      );
+    } finally {
+      if (bootstrapId === bootstrapIdRef.current) {
+        setVerificandoSesion(false);
+      }
+    }
+  }, [cargarInicial, limpiarEstadoUsuario]);
+
+  useEffect(() => {
+    void verificarSesion();
+    return () => {
+      bootstrapIdRef.current += 1;
+      sessionEpochRef.current += 1;
+    };
+  }, [verificarSesion]);
+
+  function handleAuthenticated(session: AuthResponse) {
+    bootstrapIdRef.current += 1;
+    setVerificandoSesion(false);
+    setAvisoAuth(null);
+    setErrorConexionAuth(null);
+    limpiarEstadoUsuario();
+    setUsuario(session.usuario);
     void cargarInicial();
-  }, [cargarInicial]);
+  }
+
+  async function handleLogout() {
+    if (authMutationRef.current || (!usuario && estadoCierreRef.current !== 'fallido')) return;
+    authMutationRef.current = 'logout';
+    estadoCierreRef.current = null;
+    setCerrandoSesion(true);
+    bootstrapIdRef.current += 1;
+    setVerificandoSesion(false);
+    limpiarEstadoUsuario();
+    setUsuario(null);
+    setAvisoAuth(null);
+    try {
+      await api.logout();
+      setFalloCierre(false);
+    } catch {
+      if (estadoCierreRef.current !== 'reemplazado') {
+        estadoCierreRef.current = 'fallido';
+        setFalloCierre(true);
+      }
+    } finally {
+      authMutationRef.current = null;
+      setCerrandoSesion(false);
+    }
+  }
+
+  async function handleCambiarPassword(payload: CambiarPasswordPayload) {
+    if (authMutationRef.current) throw new Error('Esperá a que termine la operación de cuenta en curso.');
+    authMutationRef.current = 'password';
+    setCambiandoPassword(true);
+    const sessionEpoch = sessionEpochRef.current;
+    try {
+      await api.cambiarPassword(payload);
+      if (sessionEpoch !== sessionEpochRef.current) return;
+      limpiarEstadoUsuario();
+      setUsuario(null);
+      setAvisoAuth('Contraseña actualizada. Iniciá sesión con tu nueva contraseña.');
+    } catch (error) {
+      if (sessionEpoch === sessionEpochRef.current) throw error;
+    } finally {
+      authMutationRef.current = null;
+      setCambiandoPassword(false);
+    }
+  }
 
   async function handleCrearRutina(event: FormEvent) {
     event.preventDefault();
     if (!nuevaRutina.trim() || creandoRutina) return;
+    const sessionEpoch = sessionEpochRef.current;
     setErrorGlobal(null);
     setAccionReintento(null);
     setCreandoRutina(true);
     try {
       const creada = await api.crearRutina(nuevaRutina.trim());
+      if (sessionEpoch !== sessionEpochRef.current) return;
       setRutinas((prev) => [...prev, creada]);
       setNuevaRutina('');
       await cargarDetalle(creada.id);
     } catch (err) {
+      if (sessionEpoch !== sessionEpochRef.current) return;
       setErrorGlobal(err instanceof Error ? err.message : 'Error al crear la rutina.');
       setAccionReintento(null);
     } finally {
-      setCreandoRutina(false);
+      if (sessionEpoch === sessionEpochRef.current) {
+        setCreandoRutina(false);
+      }
     }
   }
 
   async function handleRenombrarRutina(event: FormEvent) {
     event.preventDefault();
     if (!rutinaActiva || !nombreEdicion.trim() || renombrandoRutina) return;
+    const sessionEpoch = sessionEpochRef.current;
     const targetId = rutinaActiva.id;
     setErrorGlobal(null);
     setAccionReintento(null);
     setRenombrandoRutina(true);
     try {
       const actualizada = await api.renombrarRutina(targetId, nombreEdicion.trim());
+      if (sessionEpoch !== sessionEpochRef.current) return;
       setRutinas((prev) => prev.map((r) => (r.id === actualizada.id ? actualizada : r)));
       setRutinaActiva((prev) =>
         prev && prev.id === targetId ? { ...prev, nombre: actualizada.nombre } : prev
       );
     } catch (err) {
+      if (sessionEpoch !== sessionEpochRef.current) return;
       setErrorGlobal(err instanceof Error ? err.message : 'Error al renombrar la rutina.');
       setAccionReintento(null);
     } finally {
-      setRenombrandoRutina(false);
+      if (sessionEpoch === sessionEpochRef.current) {
+        setRenombrandoRutina(false);
+      }
     }
   }
 
   async function handleEliminarRutina() {
     if (!rutinaActiva || eliminandoRutina) return;
+    const sessionEpoch = sessionEpochRef.current;
     const targetId = rutinaActiva.id;
     setErrorGlobal(null);
     setAccionReintento(null);
     setEliminandoRutina(true);
     try {
       await api.eliminarRutina(targetId);
+      if (sessionEpoch !== sessionEpochRef.current) return;
       setRutinas((prev) => prev.filter((r) => r.id !== targetId));
       setRutinaActiva((prev) => (prev?.id === targetId ? null : prev));
       if (rutinaSolicitadaRef.current !== targetId) return;
@@ -155,15 +314,20 @@ export function App() {
         ++detalleRequestIdRef.current;
       }
     } catch (err) {
+      if (sessionEpoch !== sessionEpochRef.current) return;
       setErrorGlobal(err instanceof Error ? err.message : 'Error al eliminar la rutina.');
       setAccionReintento(null);
     } finally {
-      setEliminandoRutina(false);
+      if (sessionEpoch === sessionEpochRef.current) {
+        setEliminandoRutina(false);
+      }
     }
   }
 
   async function handleCrearEjercicio(payload: CrearEjercicioPayload) {
+    const sessionEpoch = sessionEpochRef.current;
     const creado = await api.crearEjercicio(payload);
+    if (sessionEpoch !== sessionEpochRef.current) return;
     setEjercicios((prev) => [...prev, creado]);
     setEjercicioId(String(creado.id));
   }
@@ -171,6 +335,7 @@ export function App() {
   async function handleAgregarEjercicio(event: FormEvent) {
     event.preventDefault();
     if (!rutinaActiva || !ejercicioId || agregandoEjercicio) return;
+    const sessionEpoch = sessionEpochRef.current;
     const targetId = rutinaActiva.id;
     setErrorGlobal(null);
     setAccionReintento(null);
@@ -188,6 +353,7 @@ export function App() {
         descansoSegundos: descansoSegundos.trim() === '' ? null : Number(descansoSegundos),
         notas: notas.trim() === '' ? null : notas.trim(),
       });
+      if (sessionEpoch !== sessionEpochRef.current) return;
       setRutinaActiva((prev) =>
         prev && prev.id === targetId ? { ...prev, ejercicios: [...prev.ejercicios, item] } : prev
       );
@@ -195,17 +361,22 @@ export function App() {
       setDescansoSegundos('');
       setNotas('');
     } catch (err) {
+      if (sessionEpoch !== sessionEpochRef.current) return;
       setErrorGlobal(err instanceof Error ? err.message : 'Error al agregar el ejercicio.');
       setAccionReintento(null);
     } finally {
-      setAgregandoEjercicio(false);
+      if (sessionEpoch === sessionEpochRef.current) {
+        setAgregandoEjercicio(false);
+      }
     }
   }
 
   async function handleGuardarItem(itemId: number, payload: ActualizarEjercicioPayload) {
     if (!rutinaActiva) return;
+    const sessionEpoch = sessionEpochRef.current;
     const targetId = rutinaActiva.id;
     const actualizado = await api.actualizarEjercicioEnRutina(targetId, itemId, payload);
+    if (sessionEpoch !== sessionEpochRef.current) return;
     setRutinaActiva((prev) =>
       prev && prev.id === targetId
         ? {
@@ -218,17 +389,20 @@ export function App() {
 
   async function handleQuitarItem(itemId: number) {
     if (!rutinaActiva) return;
+    const sessionEpoch = sessionEpochRef.current;
     const targetId = rutinaActiva.id;
     setErrorGlobal(null);
     setAccionReintento(null);
     try {
       await api.quitarEjercicioDeRutina(targetId, itemId);
+      if (sessionEpoch !== sessionEpochRef.current) return;
       setRutinaActiva((prev) =>
         prev && prev.id === targetId
           ? { ...prev, ejercicios: prev.ejercicios.filter((i) => i.id !== itemId) }
           : prev
       );
     } catch (err) {
+      if (sessionEpoch !== sessionEpochRef.current) return;
       setErrorGlobal(err instanceof Error ? err.message : 'Error al quitar el ejercicio.');
       setAccionReintento(null);
     }
@@ -237,33 +411,90 @@ export function App() {
   return (
     <div className="app-shell">
       <header className="app-header">
-        <h1>Rutinas de Gimnasio</h1>
-        <p>Administrá tus ejercicios, series y repeticiones desde celular o escritorio.</p>
+        <div className="app-header-brand">
+          <h1>Rutinas de Gimnasio</h1>
+          <p>Administrá tus ejercicios, series y repeticiones desde celular o escritorio.</p>
+        </div>
+
+        {usuario && (
+          <div className="user-bar" aria-label="Cuenta activa">
+            <div className="user-info">
+              <span className="user-name">{usuario.nombre}</span>
+              <span className="user-email">{usuario.email}</span>
+              {usuario.rol === 'ADMIN' && <span className="role-badge">ADMIN</span>}
+            </div>
+            <div className="user-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={cambiandoPassword}
+                onClick={() => setMostrarCambioPassword((prev) => !prev)}
+              >
+                Cambiar contraseña
+              </button>
+              <button
+                type="button"
+                className="btn-danger-ghost"
+                disabled={cerrandoSesion || cambiandoPassword}
+                onClick={() => void handleLogout()}
+              >
+                {cerrandoSesion ? 'Saliendo...' : 'Cerrar sesión'}
+              </button>
+            </div>
+          </div>
+        )}
       </header>
 
-      {errorGlobal && (
+      {cerrandoSesion ? (
+        <p className="loading-state">Cerrando sesión...</p>
+      ) : falloCierre ? (
         <div className="banner-error" role="alert">
-          <span>{errorGlobal}</span>
-          {accionReintento ? (
-            <button type="button" className="btn-secondary" onClick={accionReintento}>
-              Reintentar
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => setErrorGlobal(null)}
-            >
-              Cerrar
-            </button>
-          )}
+          <span>No se pudo cerrar la sesión. La cuenta puede seguir activa en este navegador.</span>
+          <button type="button" className="btn-secondary" onClick={() => void handleLogout()}>
+            Reintentar
+          </button>
         </div>
-      )}
-
-      {cargando ? (
-        <p className="loading-state">Cargando rutinas...</p>
+      ) : verificandoSesion ? (
+        <p className="loading-state">Verificando sesión...</p>
+      ) : !usuario ? (
+        <AuthScreen
+          onAuthenticated={handleAuthenticated}
+          aviso={avisoAuth}
+          errorConexion={errorConexionAuth}
+          onReintentarConexion={() => void verificarSesion()}
+        />
       ) : (
-        <div className="layout">
+        <>
+          {mostrarCambioPassword && (
+            <CambiarPasswordPanel
+              onCambiarPassword={handleCambiarPassword}
+              onCerrar={() => setMostrarCambioPassword(false)}
+            />
+          )}
+
+          {errorGlobal && (
+            <div className="banner-error" role="alert">
+              <span>{errorGlobal}</span>
+              {accionReintento ? (
+                <button type="button" className="btn-secondary" onClick={accionReintento}>
+                  Reintentar
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setErrorGlobal(null)}
+                >
+                  Cerrar
+                </button>
+              )}
+            </div>
+          )}
+
+          {cargando ? (
+            <p className="loading-state">Cargando rutinas...</p>
+          ) : (
+            <div className="layout">
           <aside className="sidebar" aria-label="Lista de rutinas">
             <h2>Mis rutinas</h2>
             <form className="inline-form" onSubmit={handleCrearRutina}>
@@ -424,7 +655,9 @@ export function App() {
               </>
             )}
           </main>
-        </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
