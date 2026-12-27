@@ -42,7 +42,7 @@ public class AuthController {
     @GetMapping("/csrf")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @SecurityRequirements
-    public void csrf(CsrfToken csrfToken) {
+    public void csrf(@Parameter(hidden = true) CsrfToken csrfToken) {
         csrfToken.getToken();
     }
 
@@ -51,7 +51,7 @@ public class AuthController {
     @SecurityRequirements
     public AuthResponse register(
             @Valid @RequestBody RegisterRequest request,
-            CsrfToken csrfToken,
+            @Parameter(hidden = true) CsrfToken csrfToken,
             HttpServletResponse response) {
         csrfToken.getToken();
         AuthSessionResult session = authService.register(request);
@@ -65,7 +65,7 @@ public class AuthController {
     @SecurityRequirements
     public AuthResponse login(
             @Valid @RequestBody LoginRequest request,
-            CsrfToken csrfToken,
+            @Parameter(hidden = true) CsrfToken csrfToken,
             HttpServletResponse response) {
         csrfToken.getToken();
         AuthSessionResult session = authService.login(request);
@@ -82,7 +82,7 @@ public class AuthController {
             name = "X-XSRF-TOKEN",
             description = "Valor de la cookie XSRF-TOKEN para protección CSRF"))
     public AuthResponse refresh(
-            CsrfToken csrfToken,
+            @Parameter(hidden = true) CsrfToken csrfToken,
             HttpServletRequest request,
             HttpServletResponse response) {
         String rawRefreshToken = extractRefreshCookie(request);
