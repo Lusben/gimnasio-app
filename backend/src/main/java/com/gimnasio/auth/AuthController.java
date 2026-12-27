@@ -1,13 +1,24 @@
 package com.gimnasio.auth;
 
+import com.gimnasio.auth.AuthService.AuthSessionResult;
 import com.gimnasio.auth.dto.AuthResponse;
 import com.gimnasio.auth.dto.CambiarPasswordRequest;
 import com.gimnasio.auth.dto.LoginRequest;
 import com.gimnasio.auth.dto.RegisterRequest;
 import com.gimnasio.auth.dto.UsuarioResponse;
+import com.gimnasio.security.InvalidCredentialsException;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
+import jakarta.servlet.http.Cookie;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import java.util.Arrays;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -21,22 +32,90 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
     private final AuthService authService;
+    private final RefreshTokenService refreshTokenService;
 
-    public AuthController(AuthService authService) {
+    public AuthController(AuthService authService, RefreshTokenService refreshTokenService) {
         this.authService = authService;
+        this.refreshTokenService = refreshTokenService;
+    }
+
+    @GetMapping("/csrf")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @SecurityRequirements
+    public void csrf(CsrfToken csrfToken) {
+        csrfToken.getToken();
     }
 
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
     @SecurityRequirements
-    public AuthResponse register(@Valid @RequestBody RegisterRequest request) {
-        return authService.register(request);
+    public AuthResponse register(
+            @Valid @RequestBody RegisterRequest request,
+            CsrfToken csrfToken,
+            HttpServletResponse response) {
+        csrfToken.getToken();
+        AuthSessionResult session = authService.register(request);
+        response.addHeader(
+                HttpHeaders.SET_COOKIE,
+                refreshTokenService.buildRefreshCookie(session.refreshToken()).toString());
+        return session.response();
     }
 
     @PostMapping("/login")
     @SecurityRequirements
-    public AuthResponse login(@Valid @RequestBody LoginRequest request) {
-        return authService.login(request);
+    public AuthResponse login(
+            @Valid @RequestBody LoginRequest request,
+            CsrfToken csrfToken,
+            HttpServletResponse response) {
+        csrfToken.getToken();
+        AuthSessionResult session = authService.login(request);
+        response.addHeader(
+                HttpHeaders.SET_COOKIE,
+                refreshTokenService.buildRefreshCookie(session.refreshToken()).toString());
+        return session.response();
+    }
+
+    @PostMapping("/refresh")
+    @SecurityRequirements
+    @Operation(parameters = @Parameter(
+            in = ParameterIn.HEADER,
+            name = "X-XSRF-TOKEN",
+            description = "Valor de la cookie XSRF-TOKEN para protección CSRF"))
+    public AuthResponse refresh(
+            CsrfToken csrfToken,
+            HttpServletRequest request,
+            HttpServletResponse response) {
+        String rawRefreshToken = extractRefreshCookie(request);
+        try {
+            AuthSessionResult session = authService.refresh(rawRefreshToken);
+            csrfToken.getToken();
+            response.addHeader(
+                    HttpHeaders.SET_COOKIE,
+                    refreshTokenService.buildRefreshCookie(session.refreshToken()).toString());
+            return session.response();
+        } catch (InvalidCredentialsException ex) {
+            response.addHeader(
+                    HttpHeaders.SET_COOKIE,
+                    refreshTokenService.buildClearRefreshCookie().toString());
+            throw ex;
+        }
+    }
+
+    @PostMapping("/logout")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @SecurityRequirements
+    @Operation(parameters = @Parameter(
+            in = ParameterIn.HEADER,
+            name = "X-XSRF-TOKEN",
+            description = "Valor de la cookie XSRF-TOKEN para protección CSRF"))
+    public void logout(
+            HttpServletRequest request,
+            HttpServletResponse response) {
+        String rawRefreshToken = extractRefreshCookie(request);
+        authService.logout(rawRefreshToken);
+        response.addHeader(
+                HttpHeaders.SET_COOKIE,
+                refreshTokenService.buildClearRefreshCookie().toString());
     }
 
     @GetMapping("/me")
@@ -46,7 +125,25 @@ public class AuthController {
 
     @PatchMapping("/me/password")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void cambiarPassword(@Valid @RequestBody CambiarPasswordRequest request) {
+    public void cambiarPassword(
+            @Valid @RequestBody CambiarPasswordRequest request,
+            HttpServletResponse response) {
         authService.cambiarPassword(request);
+        response.addHeader(
+                HttpHeaders.SET_COOKIE,
+                refreshTokenService.buildClearRefreshCookie().toString());
+    }
+
+    private String extractRefreshCookie(HttpServletRequest request) {
+        Cookie[] cookies = request.getCookies();
+        if (cookies == null) {
+            return null;
+        }
+        String cookieName = refreshTokenService.getCookieName();
+        return Arrays.stream(cookies)
+                .filter(cookie -> cookieName.equals(cookie.getName()))
+                .map(Cookie::getValue)
+                .findFirst()
+                .orElse(null);
     }
 }

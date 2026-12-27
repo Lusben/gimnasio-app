@@ -1,5 +1,7 @@
 package com.gimnasio.auth;
 
+import com.gimnasio.auth.RefreshTokenService.IssuedRefreshToken;
+import com.gimnasio.auth.RefreshTokenService.RotatedRefreshToken;
 import com.gimnasio.auth.dto.AuthResponse;
 import com.gimnasio.auth.dto.CambiarPasswordRequest;
 import com.gimnasio.auth.dto.LoginRequest;
@@ -26,21 +28,24 @@ public class AuthService {
     private final UsuarioRepository usuarioRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+    private final RefreshTokenService refreshTokenService;
     private final CurrentUserProvider currentUserProvider;
 
     public AuthService(
             UsuarioRepository usuarioRepository,
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
+            RefreshTokenService refreshTokenService,
             CurrentUserProvider currentUserProvider) {
         this.usuarioRepository = usuarioRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
+        this.refreshTokenService = refreshTokenService;
         this.currentUserProvider = currentUserProvider;
     }
 
     @Transactional
-    public AuthResponse register(RegisterRequest request) {
+    public AuthSessionResult register(RegisterRequest request) {
         String normalizedEmail = normalizeEmail(request.email());
         if (usuarioRepository.existsByEmailIgnoreCase(normalizedEmail)) {
             throw new ConflictException("Ya existe una cuenta con ese email");
@@ -53,19 +58,40 @@ public class AuthService {
                 Rol.USER
         );
         Usuario saved = usuarioRepository.save(usuario);
-        String token = jwtService.generateToken(saved);
-        return new AuthResponse(token, TOKEN_TYPE_BEARER, jwtService.getExpirationSeconds(), UsuarioResponse.from(saved));
+        return issueSession(saved);
     }
 
-    @Transactional(readOnly = true)
-    public AuthResponse login(LoginRequest request) {
+    @Transactional
+    public AuthSessionResult login(LoginRequest request) {
         String normalizedEmail = normalizeEmail(request.email());
         Usuario usuario = usuarioRepository.findByEmailIgnoreCase(normalizedEmail)
                 .filter(existing -> passwordEncoder.matches(request.password(), existing.getPasswordHash()))
                 .orElseThrow(() -> new InvalidCredentialsException("Credenciales inválidas"));
 
-        String token = jwtService.generateToken(usuario);
-        return new AuthResponse(token, TOKEN_TYPE_BEARER, jwtService.getExpirationSeconds(), UsuarioResponse.from(usuario));
+        return issueSession(usuario);
+    }
+
+    @Transactional(noRollbackFor = InvalidCredentialsException.class)
+    public AuthSessionResult refresh(String rawRefreshToken) {
+        RotatedRefreshToken rotated = refreshTokenService.rotate(rawRefreshToken);
+        Usuario usuario = usuarioRepository.findById(rotated.usuarioId())
+                .orElseThrow(() -> {
+                    refreshTokenService.revokeAllForUser(rotated.usuarioId());
+                    return new InvalidCredentialsException("Usuario no disponible");
+                });
+
+        String accessToken = jwtService.generateToken(usuario);
+        AuthResponse response = new AuthResponse(
+                accessToken,
+                TOKEN_TYPE_BEARER,
+                jwtService.getExpirationSeconds(),
+                UsuarioResponse.from(usuario));
+        return new AuthSessionResult(response, rotated.rawToken());
+    }
+
+    @Transactional
+    public void logout(String rawRefreshToken) {
+        refreshTokenService.revokeByRawToken(rawRefreshToken);
     }
 
     @Transactional(readOnly = true)
@@ -75,7 +101,6 @@ public class AuthService {
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado: " + userId));
         return UsuarioResponse.from(usuario);
     }
-
 
     @Transactional
     public void cambiarPassword(CambiarPasswordRequest request) {
@@ -89,9 +114,24 @@ public class AuthService {
 
         usuario.setPasswordHash(passwordEncoder.encode(request.passwordNueva()));
         usuarioRepository.save(usuario);
+        refreshTokenService.revokeAllForUser(userId);
+    }
+
+    private AuthSessionResult issueSession(Usuario usuario) {
+        String accessToken = jwtService.generateToken(usuario);
+        IssuedRefreshToken refreshToken = refreshTokenService.issueForUser(usuario.getId());
+        AuthResponse response = new AuthResponse(
+                accessToken,
+                TOKEN_TYPE_BEARER,
+                jwtService.getExpirationSeconds(),
+                UsuarioResponse.from(usuario));
+        return new AuthSessionResult(response, refreshToken.rawToken());
     }
 
     private String normalizeEmail(String email) {
         return email.trim().toLowerCase(Locale.ROOT);
+    }
+
+    public record AuthSessionResult(AuthResponse response, String refreshToken) {
     }
 }

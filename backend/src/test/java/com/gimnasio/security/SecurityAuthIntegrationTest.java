@@ -1,5 +1,6 @@
 package com.gimnasio.security;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
@@ -16,7 +17,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gimnasio.usuario.Rol;
 import com.gimnasio.usuario.Usuario;
 import com.gimnasio.usuario.UsuarioRepository;
+import jakarta.servlet.http.Cookie;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -26,6 +34,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -303,8 +312,8 @@ class SecurityAuthIntegrationTest {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.status").value(401));
 
-        // Register user
-        mockMvc.perform(post("/api/auth/register")
+        // Register user and capture initial refresh cookie + XSRF cookie
+        MvcResult registerResult = mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -313,7 +322,12 @@ class SecurityAuthIntegrationTest {
                                   "password": "%s"
                                 }
                                 """.formatted(email, password)))
-                .andExpect(status().isCreated());
+                .andExpect(status().isCreated())
+                .andReturn();
+        Cookie refreshCookie = registerResult.getResponse().getCookie("refresh_token");
+        Cookie xsrfCookie = registerResult.getResponse().getCookie("XSRF-TOKEN");
+        assertThat(refreshCookie).isNotNull();
+        assertThat(xsrfCookie).isNotNull();
 
         // Login to get token
         String loginJson = mockMvc.perform(post("/api/auth/login")
@@ -375,6 +389,12 @@ class SecurityAuthIntegrationTest {
                                 """.formatted(email, password)))
                 .andExpect(status().isUnauthorized());
 
+        // Pre-change refresh token must also be revoked
+        mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(refreshCookie, xsrfCookie)
+                        .header("X-XSRF-TOKEN", xsrfCookie.getValue()))
+                .andExpect(status().isUnauthorized());
+
         // Login with new password should succeed
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -386,6 +406,193 @@ class SecurityAuthIntegrationTest {
                                 """.formatted(email, newPassword)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.accessToken").isString());
+    }
+
+    @Test
+    void csrfEndpointEmiteCookieXsrfSinAutenticacion() throws Exception {
+        MvcResult result = mockMvc.perform(get("/api/auth/csrf"))
+                .andExpect(status().isNoContent())
+                .andReturn();
+
+        Cookie xsrfCookie = result.getResponse().getCookie("XSRF-TOKEN");
+        assertThat(xsrfCookie).isNotNull();
+        assertThat(xsrfCookie.getValue()).isNotBlank();
+    }
+
+    @Test
+    void refreshRotaTokenYExigeCsrf() throws Exception {
+        MvcResult loginResult = registerSession("refresh-csrf");
+        Cookie refreshCookie1 = loginResult.getResponse().getCookie("refresh_token");
+        Cookie xsrfCookie = loginResult.getResponse().getCookie("XSRF-TOKEN");
+
+        assertThat(refreshCookie1).isNotNull();
+        assertThat(refreshCookie1.isHttpOnly()).isTrue();
+        assertThat(refreshCookie1.getPath()).isEqualTo("/api/auth");
+        assertThat(xsrfCookie).isNotNull();
+
+        long expiresIn = objectMapper.readTree(loginResult.getResponse().getContentAsString())
+                .get("expiresInSeconds").asLong();
+        assertThat(expiresIn).isEqualTo(900L);
+
+        // Missing CSRF header -> 403 ProblemDetail JSON
+        mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(refreshCookie1, xsrfCookie))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(403));
+
+        // Mismatched CSRF header -> 403 ProblemDetail JSON
+        mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(refreshCookie1, xsrfCookie)
+                        .header("X-XSRF-TOKEN", "csrf-incorrecto"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(403));
+
+        // Valid CSRF + refresh cookie -> 200 with rotated refresh cookie and new access token
+        MvcResult refreshResult = mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(refreshCookie1, xsrfCookie)
+                        .header("X-XSRF-TOKEN", xsrfCookie.getValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isString())
+                .andExpect(jsonPath("$.expiresInSeconds").value(900))
+                .andReturn();
+
+        Cookie refreshCookie2 = refreshResult.getResponse().getCookie("refresh_token");
+        assertThat(refreshCookie2).isNotNull();
+        assertThat(refreshCookie2.isHttpOnly()).isTrue();
+        assertThat(refreshCookie2.getValue()).isNotEqualTo(refreshCookie1.getValue());
+
+        String newAccessToken = objectMapper.readTree(refreshResult.getResponse().getContentAsString())
+                .get("accessToken").asText();
+        mockMvc.perform(get("/api/auth/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + newAccessToken))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void reusoDeRefreshTokenRevocaTodaLaFamilia() throws Exception {
+        MvcResult session = registerSession("refresh-reuse");
+        Cookie rt1 = session.getResponse().getCookie("refresh_token");
+        Cookie xsrf = session.getResponse().getCookie("XSRF-TOKEN");
+
+        // Rotate RT1 -> RT2
+        MvcResult rotatedResult = mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(rt1, xsrf)
+                        .header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isOk())
+                .andReturn();
+        Cookie rt2 = rotatedResult.getResponse().getCookie("refresh_token");
+        assertThat(rt2).isNotNull();
+
+        // Replay old RT1 -> 401 and must revoke entire family (including RT2)
+        MvcResult replayResult = mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(rt1, xsrf)
+                        .header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isUnauthorized())
+                .andReturn();
+        Cookie cleared = replayResult.getResponse().getCookie("refresh_token");
+        assertThat(cleared).isNotNull();
+        assertThat(cleared.getMaxAge()).isZero();
+
+        // Legitimate RT2 is now revoked too -> 401
+        mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(rt2, xsrf)
+                        .header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void logoutExigeCsrfYRevocaRefreshToken() throws Exception {
+        MvcResult session = registerSession("logout-csrf");
+        Cookie rt = session.getResponse().getCookie("refresh_token");
+        Cookie xsrf = session.getResponse().getCookie("XSRF-TOKEN");
+
+        // Missing CSRF -> 403
+        mockMvc.perform(post("/api/auth/logout")
+                        .cookie(rt, xsrf))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON));
+
+        // Valid CSRF -> 204 and clears cookie
+        MvcResult logoutResult = mockMvc.perform(post("/api/auth/logout")
+                        .cookie(rt, xsrf)
+                        .header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isNoContent())
+                .andReturn();
+        Cookie cleared = logoutResult.getResponse().getCookie("refresh_token");
+        assertThat(cleared).isNotNull();
+        assertThat(cleared.getMaxAge()).isZero();
+
+        // Refresh after logout -> 401
+        mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(rt, xsrf)
+                        .header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void refreshConcurrenteSoloPermiteUnaRotacionYRevocaLaFamilia() throws Exception {
+        MvcResult session = registerSession("refresh-race");
+        Cookie rt = session.getResponse().getCookie("refresh_token");
+        Cookie xsrf = session.getResponse().getCookie("XSRF-TOKEN");
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<MvcResult> f1 = pool.submit(() -> {
+                ready.countDown();
+                start.await(5, TimeUnit.SECONDS);
+                return mockMvc.perform(post("/api/auth/refresh")
+                                .cookie(rt, xsrf)
+                                .header("X-XSRF-TOKEN", xsrf.getValue()))
+                        .andReturn();
+            });
+            Future<MvcResult> f2 = pool.submit(() -> {
+                ready.countDown();
+                start.await(5, TimeUnit.SECONDS);
+                return mockMvc.perform(post("/api/auth/refresh")
+                                .cookie(rt, xsrf)
+                                .header("X-XSRF-TOKEN", xsrf.getValue()))
+                        .andReturn();
+            });
+
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            MvcResult r1 = f1.get(10, TimeUnit.SECONDS);
+            MvcResult r2 = f2.get(10, TimeUnit.SECONDS);
+            List<Integer> statuses = List.of(
+                    r1.getResponse().getStatus(),
+                    r2.getResponse().getStatus());
+            assertThat(statuses).containsExactlyInAnyOrder(200, 401);
+
+            MvcResult winner = r1.getResponse().getStatus() == 200 ? r1 : r2;
+            Cookie rotatedCookie = winner.getResponse().getCookie("refresh_token");
+            assertThat(rotatedCookie).isNotNull();
+
+            // Because the second concurrent request observed the revoked token, the entire family is revoked.
+            mockMvc.perform(post("/api/auth/refresh")
+                            .cookie(rotatedCookie, xsrf)
+                            .header("X-XSRF-TOKEN", xsrf.getValue()))
+                    .andExpect(status().isUnauthorized());
+        }
+    }
+
+    private MvcResult registerSession(String prefix) throws Exception {
+        String email = prefix + "-" + UUID.randomUUID() + "@gimnasio.local";
+        return mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "email": "%s",
+                                  "nombre": "Test %s",
+                                  "password": "password123"
+                                }
+                                """.formatted(email, prefix)))
+                .andExpect(status().isCreated())
+                .andReturn();
     }
 
     private String registerAndGetBearer(String prefix) throws Exception {

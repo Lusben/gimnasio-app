@@ -12,11 +12,12 @@ import org.springframework.web.servlet.config.annotation.CorsRegistry;
 class CorsConfigTest {
 
     @Test
-    void recortaEspaciosYDescartaOrigenesVacios() {
+    void recortaEspaciosYDescartaOrigenesVaciosYWildcard() {
         CorsConfig config = new CorsConfig(new String[]{
                 " http://localhost:5173 ",
                 " http://localhost:3000 ",
-                "   "
+                "   ",
+                "*"
         });
 
         TestableCorsRegistry registry = new TestableCorsRegistry();
@@ -26,6 +27,9 @@ class CorsConfigTest {
         assertThat(cors).isNotNull();
         assertThat(cors.getAllowedOrigins())
                 .containsExactly("http://localhost:5173", "http://localhost:3000");
+        assertThat(cors.getAllowCredentials()).isTrue();
+        assertThat(cors.getAllowedHeaders())
+                .containsExactly("Authorization", "Content-Type", "X-XSRF-TOKEN");
 
         CorsConfigurationSource source = config.corsConfigurationSource();
         MockHttpServletRequest request = new MockHttpServletRequest("OPTIONS", "/api/rutinas");
@@ -33,7 +37,9 @@ class CorsConfigTest {
         assertThat(securityCors).isNotNull();
         assertThat(securityCors.getAllowedOrigins())
                 .containsExactly("http://localhost:5173", "http://localhost:3000");
-        assertThat(securityCors.getAllowedHeaders()).containsExactly("*");
+        assertThat(securityCors.getAllowCredentials()).isTrue();
+        assertThat(securityCors.getAllowedHeaders())
+                .containsExactly("Authorization", "Content-Type", "X-XSRF-TOKEN");
     }
 
     private static final class TestableCorsRegistry extends CorsRegistry {

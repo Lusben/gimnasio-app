@@ -73,7 +73,11 @@ HTTP Request -> SecurityFilterChain -> JwtAuthenticationFilter -> SecurityContex
 | Variable | Uso | Nota |
 |---|---|---|
 | `JWT_SECRET` | Clave HMAC (mínimo 32 bytes UTF-8) para firmar/verificar JWT | Obligatoria, sin valor predeterminado. Usá una clave aleatoria distinta por entorno |
-| `JWT_EXPIRATION_MINUTES` | Duración del JWT en minutos (default `60`) | |
+| `JWT_EXPIRATION_MINUTES` | Duración del Access Token JWT en minutos (default `15`) | Corto por diseño; se renueva vía `/api/auth/refresh` |
+| `REFRESH_TOKEN_EXPIRATION_DAYS` | Duración del Refresh Token en días (default `14`) | Se guarda hasheado (SHA-256) en `refresh_tokens` |
+| `REFRESH_COOKIE_NAME` | Nombre de la cookie `HttpOnly` del Refresh Token (default `refresh_token`) | Restringida a `Path=/api/auth` |
+| `REFRESH_COOKIE_SECURE` | Marca `Secure` en cookies de refresh y CSRF (default `false` en local) | Activar en `true` en producción (HTTPS) |
+| `REFRESH_COOKIE_SAME_SITE` | Atributo `SameSite` de cookies (`Lax` por defecto) | |
 | `APP_DEV_SEED_ENABLED` | Habilita `DevUserSeeder` (`false` por defecto en Spring y Compose) | Activar solo con una base local descartable |
 
 ## Cómo probar Spring Security + JWT en Swagger UI
@@ -97,9 +101,13 @@ HTTP Request -> SecurityFilterChain -> JwtAuthenticationFilter -> SecurityContex
 
 | Método y ruta | Acceso | Acción |
 |---|---|---|
-| `POST /api/auth/register` | Público | Registra un usuario nuevo (`USER`) y devuelve JWT Bearer |
-| `POST /api/auth/login` | Público | Autentica con email y contraseña y devuelve JWT Bearer |
+| `GET /api/auth/csrf` | Público | Emite la cookie `XSRF-TOKEN` para protección CSRF |
+| `POST /api/auth/register` | Público | Registra un usuario nuevo (`USER`), emite Access JWT (15 min) y cookie `HttpOnly` de refresh |
+| `POST /api/auth/login` | Público | Autentica con email y contraseña, emite Access JWT (15 min) y cookie `HttpOnly` de refresh |
+| `POST /api/auth/refresh` | Cookie + CSRF | Rota el Refresh Token `HttpOnly`, detecta reuso revocando la familia y devuelve un nuevo Access JWT |
+| `POST /api/auth/logout` | Cookie + CSRF | Revoca la sesión de refresh actual y limpia la cookie `HttpOnly` |
 | `GET /api/auth/me` | Autenticado | Devuelve el usuario reconocido desde el JWT |
+| `PATCH /api/auth/me/password` | Autenticado | Cambia la contraseña actual y revoca todos los Refresh Tokens del usuario |
 | `GET /api/admin/resumen` | `ADMIN` | Devuelve conteos globales de usuarios, rutinas y ejercicios |
 | `GET /api/ejercicios` | Autenticado | Lista catálogo inicial + ejercicios propios del usuario |
 | `POST /api/ejercicios` | Autenticado | Crea un ejercicio personalizado |
@@ -122,6 +130,5 @@ HTTP Request -> SecurityFilterChain -> JwtAuthenticationFilter -> SecurityContex
 
 ## Pendientes de Etapa 3
 
-- Integrar el flujo de autenticación en el frontend React (`frontend/`).
-- Migrar el transporte del JWT desde `Authorization: Bearer` a una cookie `HttpOnly` y configurar protección CSRF.
-- Revisar [PLAN_APP_GIMNASIO.md](PLAN_APP_GIMNASIO.md) para el roadmap completo.
+- Integrar el flujo de autenticación en el frontend React (`frontend/`): pantallas de acceso/cambio de contraseña, Access Token solo en memoria y refresh silencioso ante `401` o recarga.
+- Revisar [docs/DECISIONES_INGENIERIA.pdf](docs/DECISIONES_INGENIERIA.pdf) y [PLAN_APP_GIMNASIO.md](PLAN_APP_GIMNASIO.md) para el roadmap completo.

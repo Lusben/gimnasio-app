@@ -15,6 +15,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 public class CorsConfig implements WebMvcConfigurer {
 
     private static final List<String> ALLOWED_METHODS = List.of("GET", "POST", "PATCH", "DELETE", "OPTIONS");
+    private static final List<String> ALLOWED_HEADERS = List.of("Authorization", "Content-Type", "X-XSRF-TOKEN");
 
     private final String[] allowedOrigins;
 
@@ -22,6 +23,7 @@ public class CorsConfig implements WebMvcConfigurer {
         this.allowedOrigins = Arrays.stream(allowedOrigins)
                 .map(String::trim)
                 .filter(origin -> !origin.isEmpty())
+                .filter(origin -> !"*".equals(origin))
                 .toArray(String[]::new);
     }
 
@@ -30,7 +32,8 @@ public class CorsConfig implements WebMvcConfigurer {
         registry.addMapping("/api/**")
                 .allowedOrigins(allowedOrigins)
                 .allowedMethods(ALLOWED_METHODS.toArray(String[]::new))
-                .allowedHeaders("*");
+                .allowedHeaders(ALLOWED_HEADERS.toArray(String[]::new))
+                .allowCredentials(true);
     }
 
     @Bean
@@ -38,7 +41,8 @@ public class CorsConfig implements WebMvcConfigurer {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(Arrays.asList(allowedOrigins));
         configuration.setAllowedMethods(ALLOWED_METHODS);
-        configuration.setAllowedHeaders(List.of("*"));
+        configuration.setAllowedHeaders(ALLOWED_HEADERS);
+        configuration.setAllowCredentials(true);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/**", configuration);

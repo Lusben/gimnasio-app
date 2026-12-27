@@ -37,6 +37,11 @@ app:
   security:
     jwt:
       secret: ${JWT_SECRET}
-      expiration-minutes: ${JWT_EXPIRATION_MINUTES:60}
+      expiration-minutes: ${JWT_EXPIRATION_MINUTES:15}
+    refresh:
+      expiration-days: ${REFRESH_TOKEN_EXPIRATION_DAYS:14}
+      cookie-name: ${REFRESH_COOKIE_NAME:refresh_token}
+      cookie-secure: ${REFRESH_COOKIE_SECURE:false}
+      cookie-same-site: ${REFRESH_COOKIE_SAME_SITE:Lax}
   dev-seed:
     enabled: ${APP_DEV_SEED_ENABLED:false}
