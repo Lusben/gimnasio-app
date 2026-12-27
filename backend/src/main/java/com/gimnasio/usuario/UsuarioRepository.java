@@ -13,6 +13,9 @@ public interface UsuarioRepository extends JpaRepository<Usuario, Long> {
     @Query("SELECT u.id AS id, u.passwordHash AS passwordHash FROM Usuario u WHERE LOWER(u.email) = LOWER(:email)")
     Optional<UsuarioAuthView> findAuthViewByEmailIgnoreCase(String email);
 
+    @Query("SELECT u.passwordHash FROM Usuario u WHERE u.id = :id")
+    Optional<String> findPasswordHashById(Long id);
+
     boolean existsByEmailIgnoreCase(String email);
 
     // Refresh-session mutations lock the user before locking or updating any refresh-token rows.

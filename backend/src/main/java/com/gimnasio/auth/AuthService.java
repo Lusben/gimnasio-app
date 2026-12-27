@@ -17,6 +17,7 @@ import com.gimnasio.usuario.Usuario;
 import com.gimnasio.usuario.UsuarioRepository;
 import com.gimnasio.usuario.UsuarioRepository.UsuarioAuthView;
 import java.util.Locale;
+import java.util.UUID;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -91,13 +92,16 @@ public class AuthService {
                 accessToken,
                 TOKEN_TYPE_BEARER,
                 jwtService.getExpirationSeconds(),
-                UsuarioResponse.from(usuario));
+                UsuarioResponse.from(usuario),
+                rotated.familyId());
         return new AuthSessionResult(response, rotated.rawToken());
     }
 
     @Transactional
-    public void logout(String rawRefreshToken) {
-        refreshTokenService.revokeByRawToken(rawRefreshToken);
+    public boolean logout(String rawRefreshToken, UUID sessionId) {
+        boolean matched = refreshTokenService.revokeByRawToken(rawRefreshToken, sessionId);
+        // Bodyless callers retain unconditional cookie clearing.
+        return sessionId == null || matched;
     }
 
     @Transactional(readOnly = true)
@@ -116,14 +120,20 @@ public class AuthService {
     @Transactional
     public boolean cambiarPassword(CambiarPasswordRequest request, String rawRefreshToken) {
         Long userId = currentUserProvider.getCurrentUserId();
-        Usuario usuario = usuarioRepository.findByIdForUpdate(userId)
+        // Project a scalar so the persistence context cannot cache a stale Usuario before the lock.
+        String currentHash = usuarioRepository.findPasswordHashById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado: " + userId));
-
-        if (!passwordEncoder.matches(request.passwordActual(), usuario.getPasswordHash())) {
+        if (!passwordEncoder.matches(request.passwordActual(), currentHash)) {
             throw new InvalidCredentialsException("La contraseña actual es incorrecta");
         }
+        String newHash = passwordEncoder.encode(request.passwordNueva());
 
-        usuario.setPasswordHash(passwordEncoder.encode(request.passwordNueva()));
+        Usuario usuario = usuarioRepository.findByIdForUpdate(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado: " + userId));
+        if (!currentHash.equals(usuario.getPasswordHash())) {
+            throw new InvalidCredentialsException("La contraseña actual es incorrecta");
+        }
+        usuario.setPasswordHash(newHash);
         usuarioRepository.save(usuario);
         refreshTokenService.revokeAllForUser(userId);
         // Preserve the browser cookie if another active user replaced it in a different tab.
@@ -137,7 +147,8 @@ public class AuthService {
                 accessToken,
                 TOKEN_TYPE_BEARER,
                 jwtService.getExpirationSeconds(),
-                UsuarioResponse.from(usuario));
+                UsuarioResponse.from(usuario),
+                refreshToken.familyId());
         return new AuthSessionResult(response, refreshToken.rawToken());
     }
 

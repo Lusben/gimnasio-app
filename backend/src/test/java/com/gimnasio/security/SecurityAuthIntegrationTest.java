@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -26,15 +27,20 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -59,6 +65,9 @@ class SecurityAuthIntegrationTest {
 
     @Autowired
     private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @Test
     void mismaRutaSinYConTokenBearerYValidacionDeCredenciales() throws Exception {
@@ -533,6 +542,93 @@ class SecurityAuthIntegrationTest {
     }
 
     @Test
+    void logoutConSessionIdProtegeUnaSesionNuevaDelMismoUsuario() throws Exception {
+        MvcResult original = registerSession("logout-family");
+        JsonNode registered = objectMapper.readTree(original.getResponse().getContentAsString());
+        String originalId = sessionId(registered);
+        Cookie xsrf = original.getResponse().getCookie("XSRF-TOKEN");
+        Cookie originalCookie = original.getResponse().getCookie("refresh_token");
+        String email = registered.path("usuario").path("email").asText();
+        MvcResult replacement = mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"%s","password":"password123"}
+                                """.formatted(email)))
+                .andExpect(status().isOk()).andReturn();
+        String replacementId = sessionId(objectMapper.readTree(replacement.getResponse().getContentAsString()));
+        assertThat(replacementId).isNotEqualTo(originalId);
+        Cookie replacementCookie = replacement.getResponse().getCookie("refresh_token");
+
+        String oldIntent = """
+                {"sessionId":"%s"}
+                """.formatted(originalId);
+        mockMvc.perform(targetedLogout(xsrf, oldIntent).cookie(originalCookie))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(targetedLogout(xsrf, oldIntent).header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isNoContent()).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+        mockMvc.perform(targetedLogout(xsrf, oldIntent).cookie(replacementCookie)
+                        .header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isNoContent()).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+
+        // Neither a mismatched cookie nor a bare session ID can revoke a family.
+        MvcResult rotated = mockMvc.perform(post("/api/auth/refresh").cookie(originalCookie, xsrf)
+                        .header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.sessionId").value(originalId)).andReturn();
+        Cookie successor = rotated.getResponse().getCookie("refresh_token");
+        assertThat(successor).isNotNull();
+        assertThat(successor.getValue()).isNotEqualTo(originalCookie.getValue());
+
+        // A request carrying the rotated-out cookie still targets the same family.
+        Cookie cleared = mockMvc.perform(targetedLogout(xsrf, oldIntent).cookie(originalCookie)
+                        .header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isNoContent()).andReturn().getResponse().getCookie("refresh_token");
+        assertThat(cleared).isNotNull();
+        assertThat(cleared.getMaxAge()).isZero();
+        mockMvc.perform(post("/api/auth/refresh").cookie(successor, xsrf)
+                        .header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/auth/refresh").cookie(replacementCookie, xsrf)
+                        .header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.sessionId").value(replacementId));
+    }
+
+    @Test
+    void logoutConFamiliaDistintaNoLimpiaNiRevoca() throws Exception {
+        MvcResult session = registerSession("logout-mismatch");
+        Cookie rt = session.getResponse().getCookie("refresh_token");
+        Cookie xsrf = session.getResponse().getCookie("XSRF-TOKEN");
+        String mismatch = "{\"sessionId\":\"00000000-0000-0000-0000-000000000000\"}";
+        mockMvc.perform(targetedLogout(xsrf, mismatch).cookie(rt).header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isNoContent()).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+        mockMvc.perform(post("/api/auth/refresh").cookie(rt, xsrf).header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isOk());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{", "{}", "null", "[]", " ", "{\"sessionId\":null}", "{\"sessionId\":42}",
+            "{\"sessionId\":\"1-1-1-1-1\"}", "{\"sessionId\":\"00000000-0000-0000-0000-000000000000\"} {}",
+            "{\"sessionId\":\"00000000-0000-0000-0000-000000000000\",\"sessionId\":\"00000000-0000-0000-0000-000000000000\"}"})
+    void logoutRechazaCuerpoMalformadoSinRevocarCookie(String body) throws Exception {
+        MvcResult session = registerSession("logout-invalid");
+        Cookie rt = session.getResponse().getCookie("refresh_token");
+        Cookie xsrf = session.getResponse().getCookie("XSRF-TOKEN");
+        mockMvc.perform(targetedLogout(xsrf, body).cookie(rt).header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isBadRequest()).andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+        mockMvc.perform(post("/api/auth/refresh").cookie(rt, xsrf).header("X-XSRF-TOKEN", xsrf.getValue()))
+                .andExpect(status().isOk());
+    }
+
+    private String sessionId(JsonNode response) {
+        String id = response.path("sessionId").asText();
+        assertThat(id).matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+        return id;
+    }
+
+    private MockHttpServletRequestBuilder targetedLogout(Cookie xsrf, String body) {
+        return post("/api/auth/logout").cookie(xsrf).contentType(MediaType.APPLICATION_JSON).content(body);
+    }
+
+    @Test
     void refreshConcurrenteSoloPermiteUnaRotacionYRevocaLaFamilia() throws Exception {
         MvcResult session = registerSession("refresh-race");
         Cookie rt = session.getResponse().getCookie("refresh_token");
@@ -620,6 +716,53 @@ class SecurityAuthIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.accessToken").isString());
     }
+
+    @ParameterizedTest
+    @EnumSource(PasswordCookie.class)
+    void cambiarPasswordLimpiaCookieSiNoHayUnaActivaDeOtroUsuario(PasswordCookie kind) throws Exception {
+        MvcResult owner = registerSession("pwd-cookie-owner");
+        JsonNode ownerBody = objectMapper.readTree(owner.getResponse().getContentAsString());
+        Cookie ownRefresh = owner.getResponse().getCookie("refresh_token");
+        Cookie ownXsrf = owner.getResponse().getCookie("XSRF-TOKEN");
+        Cookie supplied = switch (kind) {
+            case OWN -> ownRefresh;
+            case ABSENT -> null;
+            case INVALID -> new Cookie("refresh_token", "unknown-token");
+            case REVOKED, EXPIRED -> {
+                MvcResult other = registerSession("pwd-cookie-other");
+                Cookie otherRefresh = other.getResponse().getCookie("refresh_token");
+                long otherId = objectMapper.readTree(other.getResponse().getContentAsString())
+                        .path("usuario").path("id").asLong();
+                // Inactive cookies belong to another user so the owner check cannot hide a bad state check.
+                String sql = kind == PasswordCookie.REVOKED
+                        ? "UPDATE refresh_tokens SET revocado_en = now() WHERE usuario_id = ?"
+                        : "UPDATE refresh_tokens SET expira_en = now() - interval '1 hour' WHERE usuario_id = ?";
+                assertThat(jdbc.update(sql, otherId)).isEqualTo(1);
+                yield otherRefresh;
+            }
+        };
+
+        var change = patch("/api/auth/me/password")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerBody.path("accessToken").asText())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"passwordActual":"password123","passwordNueva":"nuevaClave123"}
+                        """);
+        if (supplied != null) {
+            change.cookie(supplied);
+        }
+        Cookie cleared = mockMvc.perform(change).andExpect(status().isNoContent())
+                .andReturn().getResponse().getCookie("refresh_token");
+        assertThat(cleared).isNotNull();
+        assertThat(cleared.getValue()).isEmpty();
+        assertThat(cleared.getMaxAge()).isZero();
+        assertThat(cleared.getPath()).isEqualTo("/api/auth");
+        mockMvc.perform(post("/api/auth/refresh").cookie(ownRefresh, ownXsrf)
+                        .header("X-XSRF-TOKEN", ownXsrf.getValue()))
+                .andExpect(status().isUnauthorized());
+    }
+
+    private enum PasswordCookie { OWN, ABSENT, INVALID, REVOKED, EXPIRED }
 
     @Test
     void loginSimultaneoConCambioDePasswordNoDejaSesionActivaConClaveVieja() throws Exception {

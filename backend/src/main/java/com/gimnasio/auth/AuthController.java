@@ -1,21 +1,29 @@
 package com.gimnasio.auth;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.gimnasio.auth.AuthService.AuthSessionResult;
 import com.gimnasio.auth.dto.AuthResponse;
 import com.gimnasio.auth.dto.CambiarPasswordRequest;
 import com.gimnasio.auth.dto.LoginRequest;
+import com.gimnasio.auth.dto.LogoutRequest;
 import com.gimnasio.auth.dto.RegisterRequest;
 import com.gimnasio.auth.dto.UsuarioResponse;
 import com.gimnasio.security.InvalidCredentialsException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import java.util.Arrays;
+import java.util.UUID;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.web.csrf.CsrfToken;
@@ -26,6 +34,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -33,10 +42,13 @@ public class AuthController {
 
     private final AuthService authService;
     private final RefreshTokenService refreshTokenService;
+    private final ObjectReader logoutBodyReader;
 
-    public AuthController(AuthService authService, RefreshTokenService refreshTokenService) {
+    public AuthController(AuthService authService, RefreshTokenService refreshTokenService, ObjectMapper objectMapper) {
         this.authService = authService;
         this.refreshTokenService = refreshTokenService;
+        this.logoutBodyReader = objectMapper.reader()
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
     }
 
     @GetMapping("/csrf")
@@ -109,13 +121,25 @@ public class AuthController {
             name = "X-XSRF-TOKEN",
             description = "Valor de la cookie XSRF-TOKEN para protección CSRF"))
     public void logout(
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = LogoutRequest.class)))
+            @RequestBody(required = false) String body,
             HttpServletRequest request,
             HttpServletResponse response) {
-        String rawRefreshToken = extractRefreshCookie(request);
-        authService.logout(rawRefreshToken);
-        response.addHeader(
-                HttpHeaders.SET_COOKIE,
-                refreshTokenService.buildClearRefreshCookie().toString());
+        // Only an absent body opts into legacy cookie-based logout. JSON null is invalid.
+        UUID sessionId = null;
+        if (body != null) {
+            try {
+                sessionId = LogoutRequest.parse(body, logoutBodyReader).sessionId();
+            } catch (JsonProcessingException | IllegalArgumentException ex) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected a JSON sessionId UUID", ex);
+            }
+        }
+        if (authService.logout(extractRefreshCookie(request), sessionId)) {
+            response.addHeader(
+                    HttpHeaders.SET_COOKIE,
+                    refreshTokenService.buildClearRefreshCookie().toString());
+        }
     }
 
     @GetMapping("/me")

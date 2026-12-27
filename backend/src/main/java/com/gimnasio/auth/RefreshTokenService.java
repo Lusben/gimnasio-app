@@ -55,8 +55,9 @@ public class RefreshTokenService {
         String rawToken = generateRawToken();
         String tokenHash = hashToken(rawToken);
         OffsetDateTime expiresAt = OffsetDateTime.now(ZoneOffset.UTC).plusDays(properties.expirationDays());
-        refreshTokenRepository.save(new RefreshToken(usuarioId, tokenHash, UUID.randomUUID(), expiresAt));
-        return new IssuedRefreshToken(rawToken, getMaxAgeSeconds());
+        UUID familyId = UUID.randomUUID();
+        refreshTokenRepository.save(new RefreshToken(usuarioId, tokenHash, familyId, expiresAt));
+        return new IssuedRefreshToken(rawToken, getMaxAgeSeconds(), familyId);
     }
 
     @Transactional(noRollbackFor = InvalidCredentialsException.class)
@@ -98,22 +99,26 @@ public class RefreshTokenService {
                 existing.getFamiliaId(),
                 newExpiresAt));
 
-        return new RotatedRefreshToken(existing.getUsuarioId(), newRawToken, getMaxAgeSeconds());
+        return new RotatedRefreshToken(existing.getUsuarioId(), newRawToken, getMaxAgeSeconds(), existing.getFamiliaId());
     }
 
     @Transactional
-    public void revokeByRawToken(String rawToken) {
+    public boolean revokeByRawToken(String rawToken, UUID expectedFamilyId) {
         if (rawToken == null || rawToken.isBlank()) {
-            return;
+            return false;
         }
         String tokenHash = hashToken(rawToken);
         if (!lockTokenOwner(tokenHash)) {
-            return;
+            return false;
         }
-        refreshTokenRepository.findByTokenHash(tokenHash).ifPresent(token ->
-                refreshTokenRepository.revokeActiveByFamiliaId(
-                        token.getFamiliaId(),
-                        OffsetDateTime.now(ZoneOffset.UTC)));
+        // The cookie resolves the family; the request ID is only a condition on that family.
+        return refreshTokenRepository.findByTokenHash(tokenHash)
+                .filter(token -> expectedFamilyId == null || expectedFamilyId.equals(token.getFamiliaId()))
+                .map(token -> {
+                    refreshTokenRepository.revokeActiveByFamiliaId(token.getFamiliaId(), OffsetDateTime.now(ZoneOffset.UTC));
+                    return true;
+                })
+                .orElse(false);
     }
 
     @Transactional
@@ -188,9 +193,9 @@ public class RefreshTokenService {
         }
     }
 
-    public record IssuedRefreshToken(String rawToken, long maxAgeSeconds) {
+    public record IssuedRefreshToken(String rawToken, long maxAgeSeconds, UUID familyId) {
     }
 
-    public record RotatedRefreshToken(Long usuarioId, String rawToken, long maxAgeSeconds) {
+    public record RotatedRefreshToken(Long usuarioId, String rawToken, long maxAgeSeconds, UUID familyId) {
     }
 }
