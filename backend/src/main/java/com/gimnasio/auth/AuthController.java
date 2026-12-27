@@ -127,11 +127,15 @@ public class AuthController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void cambiarPassword(
             @Valid @RequestBody CambiarPasswordRequest request,
+            HttpServletRequest httpRequest,
             HttpServletResponse response) {
-        authService.cambiarPassword(request);
-        response.addHeader(
-                HttpHeaders.SET_COOKIE,
-                refreshTokenService.buildClearRefreshCookie().toString());
+        String rawRefreshToken = extractRefreshCookie(httpRequest);
+        boolean shouldClearCookie = authService.cambiarPassword(request, rawRefreshToken);
+        if (shouldClearCookie) {
+            response.addHeader(
+                    HttpHeaders.SET_COOKIE,
+                    refreshTokenService.buildClearRefreshCookie().toString());
+        }
     }
 
     private String extractRefreshCookie(HttpServletRequest request) {

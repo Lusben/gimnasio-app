@@ -123,6 +123,20 @@ public class RefreshTokenService {
         }
     }
 
+    @Transactional(readOnly = true)
+    public boolean isActiveTokenOfAnotherUser(String rawToken, Long currentUserId) {
+        if (rawToken == null || rawToken.isBlank() || currentUserId == null) {
+            return false;
+        }
+        String tokenHash = hashToken(rawToken);
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        return refreshTokenRepository.findByTokenHash(tokenHash)
+                .filter(token -> !currentUserId.equals(token.getUsuarioId()))
+                .filter(token -> token.getRevocadoEn() == null)
+                .filter(token -> token.getExpiraEn().isAfter(now))
+                .isPresent();
+    }
+
     private boolean lockTokenOwner(String tokenHash) {
         // Resolve only the immutable owner; read token state fresh after acquiring the user lock.
         return refreshTokenRepository.findUsuarioIdByTokenHash(tokenHash)

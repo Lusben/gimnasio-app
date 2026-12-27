@@ -581,6 +581,119 @@ class SecurityAuthIntegrationTest {
         }
     }
 
+    @Test
+    void cambiarPasswordNoBorraCookieActivaDeOtroUsuario() throws Exception {
+        MvcResult sessionA = registerSession("pwd-owner-a");
+        MvcResult sessionB = registerSession("pwd-owner-b");
+        String bearerA = "Bearer " + objectMapper.readTree(sessionA.getResponse().getContentAsString())
+                .get("accessToken").asText();
+        Cookie refreshA = sessionA.getResponse().getCookie("refresh_token");
+        Cookie xsrfA = sessionA.getResponse().getCookie("XSRF-TOKEN");
+        Cookie refreshB = sessionB.getResponse().getCookie("refresh_token");
+        Cookie xsrfB = sessionB.getResponse().getCookie("XSRF-TOKEN");
+
+        MvcResult patchResult = mockMvc.perform(patch("/api/auth/me/password")
+                        .header(HttpHeaders.AUTHORIZATION, bearerA)
+                        .cookie(refreshB)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "passwordActual": "password123",
+                                  "passwordNueva": "nuevaClave123"
+                                }
+                                """))
+                .andExpect(status().isNoContent())
+                .andReturn();
+
+        assertThat(patchResult.getResponse().getCookie("refresh_token")).isNull();
+
+        // User A's own refresh token must be revoked.
+        mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(refreshA, xsrfA)
+                        .header("X-XSRF-TOKEN", xsrfA.getValue()))
+                .andExpect(status().isUnauthorized());
+
+        // User B's active refresh token must remain valid.
+        mockMvc.perform(post("/api/auth/refresh")
+                        .cookie(refreshB, xsrfB)
+                        .header("X-XSRF-TOKEN", xsrfB.getValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isString());
+    }
+
+    @Test
+    void loginSimultaneoConCambioDePasswordNoDejaSesionActivaConClaveVieja() throws Exception {
+        String email = "pwd-login-race-" + UUID.randomUUID() + "@gimnasio.local";
+        MvcResult initial = mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "email": "%s",
+                                  "nombre": "Race User",
+                                  "password": "password123"
+                                }
+                                """.formatted(email)))
+                .andExpect(status().isCreated())
+                .andReturn();
+
+        String bearer = "Bearer " + objectMapper.readTree(initial.getResponse().getContentAsString())
+                .get("accessToken").asText();
+        Cookie xsrf = initial.getResponse().getCookie("XSRF-TOKEN");
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<MvcResult> changePasswordFuture = pool.submit(() -> {
+                ready.countDown();
+                start.await(5, TimeUnit.SECONDS);
+                return mockMvc.perform(patch("/api/auth/me/password")
+                                .header(HttpHeaders.AUTHORIZATION, bearer)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("""
+                                        {
+                                          "passwordActual": "password123",
+                                          "passwordNueva": "nuevaClave123"
+                                        }
+                                        """))
+                        .andReturn();
+            });
+            Future<MvcResult> oldLoginFuture = pool.submit(() -> {
+                ready.countDown();
+                start.await(5, TimeUnit.SECONDS);
+                return mockMvc.perform(post("/api/auth/login")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("""
+                                        {
+                                          "email": "%s",
+                                          "password": "password123"
+                                        }
+                                        """.formatted(email)))
+                        .andReturn();
+            });
+
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            MvcResult changeResult = changePasswordFuture.get(10, TimeUnit.SECONDS);
+            MvcResult loginResult = oldLoginFuture.get(10, TimeUnit.SECONDS);
+
+            assertThat(changeResult.getResponse().getStatus()).isEqualTo(204);
+            int loginStatus = loginResult.getResponse().getStatus();
+            assertThat(loginStatus).isIn(200, 401);
+
+            if (loginStatus == 200) {
+                Cookie issuedByOldLogin = loginResult.getResponse().getCookie("refresh_token");
+                assertThat(issuedByOldLogin).isNotNull();
+                // Any login committed before password change must have its refresh token revoked afterward.
+                mockMvc.perform(post("/api/auth/refresh")
+                                .cookie(issuedByOldLogin, xsrf)
+                                .header("X-XSRF-TOKEN", xsrf.getValue()))
+                        .andExpect(status().isUnauthorized());
+            }
+        }
+    }
+
     private MvcResult registerSession(String prefix) throws Exception {
         String email = prefix + "-" + UUID.randomUUID() + "@gimnasio.local";
         return mockMvc.perform(post("/api/auth/register")

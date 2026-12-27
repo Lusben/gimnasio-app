@@ -15,6 +15,7 @@ import com.gimnasio.security.JwtService;
 import com.gimnasio.usuario.Rol;
 import com.gimnasio.usuario.Usuario;
 import com.gimnasio.usuario.UsuarioRepository;
+import com.gimnasio.usuario.UsuarioRepository.UsuarioAuthView;
 import java.util.Locale;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -64,11 +65,16 @@ public class AuthService {
     @Transactional
     public AuthSessionResult login(LoginRequest request) {
         String normalizedEmail = normalizeEmail(request.email());
-        Usuario usuario = usuarioRepository.findByEmailIgnoreCase(normalizedEmail)
+        // Verify BCrypt against a lightweight projection before acquiring the user row lock.
+        UsuarioAuthView candidate = usuarioRepository.findAuthViewByEmailIgnoreCase(normalizedEmail)
                 .filter(existing -> passwordEncoder.matches(request.password(), existing.getPasswordHash()))
                 .orElseThrow(() -> new InvalidCredentialsException("Credenciales inválidas"));
 
-        return issueSession(usuario);
+        Usuario locked = usuarioRepository.findByIdForUpdate(candidate.getId())
+                .filter(current -> candidate.getPasswordHash().equals(current.getPasswordHash()))
+                .orElseThrow(() -> new InvalidCredentialsException("Credenciales inválidas"));
+
+        return issueSession(locked);
     }
 
     @Transactional(noRollbackFor = InvalidCredentialsException.class)
@@ -104,6 +110,11 @@ public class AuthService {
 
     @Transactional
     public void cambiarPassword(CambiarPasswordRequest request) {
+        cambiarPassword(request, null);
+    }
+
+    @Transactional
+    public boolean cambiarPassword(CambiarPasswordRequest request, String rawRefreshToken) {
         Long userId = currentUserProvider.getCurrentUserId();
         Usuario usuario = usuarioRepository.findByIdForUpdate(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado: " + userId));
@@ -115,6 +126,8 @@ public class AuthService {
         usuario.setPasswordHash(passwordEncoder.encode(request.passwordNueva()));
         usuarioRepository.save(usuario);
         refreshTokenService.revokeAllForUser(userId);
+        // Preserve the browser cookie if another active user replaced it in a different tab.
+        return !refreshTokenService.isActiveTokenOfAnotherUser(rawRefreshToken, userId);
     }
 
     private AuthSessionResult issueSession(Usuario usuario) {
