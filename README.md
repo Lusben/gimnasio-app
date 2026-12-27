@@ -128,7 +128,23 @@ HTTP Request -> SecurityFilterChain -> JwtAuthenticationFilter -> SecurityContex
 - **`ddl-auto: validate`:** Hibernate valida las entidades contra Flyway en lugar de modificar tablas silenciosamente.
 - **Integridad referencial:** `rutina_ejercicios.ejercicio_id` usa `ON DELETE RESTRICT` y `(rutina_id, posicion)` tiene restricción `UNIQUE`.
 
+## Cómo probar la autenticación desde React
+
+1. Con PostgreSQL y el backend corriendo en `http://localhost:8080`, iniciá el frontend en otra terminal:
+   ```bash
+   npm --prefix frontend run dev
+   ```
+   También podés levantar todo el stack con `docker compose up -d --build`.
+2. Abrí `http://localhost:5173`.
+   - En desarrollo, Vite redirige `/api` a `http://localhost:8080`.
+   - En Docker Compose, Nginx redirige `/api/` al servicio `backend:8080`.
+3. Creá una cuenta desde **Crear cuenta** o ingresá con un usuario existente en **Iniciar sesión**.
+4. Verificá en DevTools:
+   - **Application → Local Storage / Session Storage:** no se guarda ningún token (`accessToken` vive solo en memoria).
+   - **Application → Cookies:** `refresh_token` (`HttpOnly`, `Path=/api/auth`) y `XSRF-TOKEN` (`Path=/`).
+   - Al recargar con `F5`, React pide `GET /api/auth/csrf` (si falta la cookie) y `POST /api/auth/refresh` con `X-XSRF-TOKEN` para restaurar la sesión automáticamente.
+   - Desde la barra superior podés probar **Cambiar contraseña** (cierra la sesión y revoca refresh tokens) y **Cerrar sesión**.
+
 ## Pendientes de Etapa 3
 
-- Integrar el flujo de autenticación en el frontend React (`frontend/`): pantallas de acceso/cambio de contraseña, Access Token solo en memoria y refresh silencioso ante `401` o recarga.
 - Revisar [docs/DECISIONES_INGENIERIA.pdf](docs/DECISIONES_INGENIERIA.pdf) y [PLAN_APP_GIMNASIO.md](PLAN_APP_GIMNASIO.md) para el roadmap completo.

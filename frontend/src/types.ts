@@ -57,5 +57,38 @@ export interface CrearEjercicioPayload {
   medioTipo: MedioTipo | null;
 }
 
+export type Rol = 'USER' | 'ADMIN';
+
+export interface Usuario {
+  id: number;
+  email: string;
+  nombre: string;
+  rol: Rol;
+}
+
+export interface AuthResponse {
+  accessToken: string;
+  tokenType: string;
+  expiresInSeconds: number;
+  usuario: Usuario;
+}
+
+export interface LoginPayload {
+  email: string;
+  password: string;
+}
+
+export interface RegisterPayload {
+  email: string;
+  nombre: string;
+  password: string;
+}
+
+export interface CambiarPasswordPayload {
+  passwordActual: string;
+  passwordNueva: string;
+}
+
+
 
 
