@@ -105,7 +105,7 @@ public class AuthService {
     @Transactional
     public void cambiarPassword(CambiarPasswordRequest request) {
         Long userId = currentUserProvider.getCurrentUserId();
-        Usuario usuario = usuarioRepository.findById(userId)
+        Usuario usuario = usuarioRepository.findByIdForUpdate(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado: " + userId));
 
         if (!passwordEncoder.matches(request.passwordActual(), usuario.getPasswordHash())) {

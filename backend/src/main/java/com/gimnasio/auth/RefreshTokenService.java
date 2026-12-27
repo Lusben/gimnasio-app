@@ -2,6 +2,7 @@ package com.gimnasio.auth;
 
 import com.gimnasio.security.InvalidCredentialsException;
 import com.gimnasio.security.RefreshTokenProperties;
+import com.gimnasio.usuario.UsuarioRepository;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -24,10 +25,14 @@ public class RefreshTokenService {
     private static final Set<String> ALLOWED_SAME_SITE = Set.of("Strict", "Lax", "None");
 
     private final RefreshTokenRepository refreshTokenRepository;
+    private final UsuarioRepository usuarioRepository;
     private final RefreshTokenProperties properties;
     private final SecureRandom secureRandom = new SecureRandom();
 
-    public RefreshTokenService(RefreshTokenRepository refreshTokenRepository, RefreshTokenProperties properties) {
+    public RefreshTokenService(
+            RefreshTokenRepository refreshTokenRepository,
+            UsuarioRepository usuarioRepository,
+            RefreshTokenProperties properties) {
         if (properties.expirationDays() <= 0) {
             throw new IllegalArgumentException("Refresh token expirationDays must be greater than 0");
         }
@@ -41,6 +46,7 @@ public class RefreshTokenService {
             throw new IllegalArgumentException("Refresh token cookieSecure must be true when cookieSameSite is None");
         }
         this.refreshTokenRepository = refreshTokenRepository;
+        this.usuarioRepository = usuarioRepository;
         this.properties = properties;
     }
 
@@ -60,7 +66,9 @@ public class RefreshTokenService {
         }
 
         String tokenHash = hashToken(rawToken);
-        // Pessimistic row lock prevents concurrent refresh calls from bypassing single-use rotation.
+        if (!lockTokenOwner(tokenHash)) {
+            throw new InvalidCredentialsException("Refresh token inválido");
+        }
         RefreshToken existing = refreshTokenRepository.findByTokenHashForUpdate(tokenHash)
                 .orElseThrow(() -> new InvalidCredentialsException("Refresh token inválido"));
 
@@ -99,6 +107,9 @@ public class RefreshTokenService {
             return;
         }
         String tokenHash = hashToken(rawToken);
+        if (!lockTokenOwner(tokenHash)) {
+            return;
+        }
         refreshTokenRepository.findByTokenHash(tokenHash).ifPresent(token ->
                 refreshTokenRepository.revokeActiveByFamiliaId(
                         token.getFamiliaId(),
@@ -107,7 +118,16 @@ public class RefreshTokenService {
 
     @Transactional
     public void revokeAllForUser(Long usuarioId) {
-        refreshTokenRepository.revokeActiveByUsuarioId(usuarioId, OffsetDateTime.now(ZoneOffset.UTC));
+        if (usuarioRepository.findByIdForUpdate(usuarioId).isPresent()) {
+            refreshTokenRepository.revokeActiveByUsuarioId(usuarioId, OffsetDateTime.now(ZoneOffset.UTC));
+        }
+    }
+
+    private boolean lockTokenOwner(String tokenHash) {
+        // Resolve only the immutable owner; read token state fresh after acquiring the user lock.
+        return refreshTokenRepository.findUsuarioIdByTokenHash(tokenHash)
+                .flatMap(usuarioRepository::findByIdForUpdate)
+                .isPresent();
     }
 
     public ResponseCookie buildRefreshCookie(String rawToken) {

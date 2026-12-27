@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gimnasio.security.RefreshTokenProperties;
+import com.gimnasio.usuario.UsuarioRepository;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.http.ResponseCookie;
@@ -14,6 +15,7 @@ class RefreshTokenServiceTest {
     void generaTokensUnicosYHashSha256HexDeterministico() {
         RefreshTokenService service = new RefreshTokenService(
                 Mockito.mock(RefreshTokenRepository.class),
+                Mockito.mock(UsuarioRepository.class),
                 new RefreshTokenProperties(14, "refresh_token", false, "Lax"));
 
         String token1 = service.generateRawToken();
@@ -31,6 +33,7 @@ class RefreshTokenServiceTest {
     void construyeCookiesHttpOnlyConFlagsEsperadosYLimpieza() {
         RefreshTokenService service = new RefreshTokenService(
                 Mockito.mock(RefreshTokenRepository.class),
+                Mockito.mock(UsuarioRepository.class),
                 new RefreshTokenProperties(14, "refresh_token", true, "Strict"));
 
         ResponseCookie cookie = service.buildRefreshCookie("raw-secret-value");
@@ -51,14 +54,19 @@ class RefreshTokenServiceTest {
     @Test
     void rechazaConfiguracionInvalida() {
         RefreshTokenRepository repo = Mockito.mock(RefreshTokenRepository.class);
+        UsuarioRepository users = Mockito.mock(UsuarioRepository.class);
 
-        assertThatThrownBy(() -> new RefreshTokenService(repo, new RefreshTokenProperties(0, "refresh_token", false, "Lax")))
+        assertThatThrownBy(() -> new RefreshTokenService(repo, users,
+                new RefreshTokenProperties(0, "refresh_token", false, "Lax")))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new RefreshTokenService(repo, new RefreshTokenProperties(14, " ", false, "Lax")))
+        assertThatThrownBy(() -> new RefreshTokenService(repo, users,
+                new RefreshTokenProperties(14, " ", false, "Lax")))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new RefreshTokenService(repo, new RefreshTokenProperties(14, "refresh_token", false, "Invalid")))
+        assertThatThrownBy(() -> new RefreshTokenService(repo, users,
+                new RefreshTokenProperties(14, "refresh_token", false, "Invalid")))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new RefreshTokenService(repo, new RefreshTokenProperties(14, "refresh_token", false, "None")))
+        assertThatThrownBy(() -> new RefreshTokenService(repo, users,
+                new RefreshTokenProperties(14, "refresh_token", false, "None")))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 }
