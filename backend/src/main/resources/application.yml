@@ -36,7 +36,7 @@ app:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
   security:
     jwt:
-      secret: ${JWT_SECRET:dev-only-change-me-in-prod-at-least-32-bytes-secret}
+      secret: ${JWT_SECRET}
       expiration-minutes: ${JWT_EXPIRATION_MINUTES:60}
   dev-seed:
     enabled: ${APP_DEV_SEED_ENABLED:false}

@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-gimnasio}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gimnasio}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -28,11 +28,11 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gimnasio}
       SERVER_PORT: 8080
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173}
-      JWT_SECRET: ${JWT_SECRET:-dev-only-change-me-in-prod-at-least-32-bytes-secret}
+      JWT_SECRET: ${JWT_SECRET:?Definí JWT_SECRET con al menos 32 bytes}
       JWT_EXPIRATION_MINUTES: ${JWT_EXPIRATION_MINUTES:-60}
-      APP_DEV_SEED_ENABLED: ${APP_DEV_SEED_ENABLED:-true}
+      APP_DEV_SEED_ENABLED: ${APP_DEV_SEED_ENABLED:-false}
     ports:
-      - "${SERVER_PORT:-8080}:8080"
+      - "127.0.0.1:${SERVER_PORT:-8080}:8080"
     depends_on:
       postgres:
         condition: service_healthy
@@ -48,7 +48,7 @@ services:
       context: ./frontend
     container_name: gimnasio-frontend
     ports:
-      - "${FRONTEND_PORT:-5173}:80"
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:80"
     depends_on:
       backend:
         condition: service_healthy

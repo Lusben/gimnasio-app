@@ -4,6 +4,16 @@ Aplicación web para crear y administrar rutinas de gimnasio con ejercicios reut
 
 ## Camino rápido
 
+Antes de usar cualquiera de las dos opciones, generá una clave local en la terminal donde vas a ejecutar Compose o Maven:
+
+```bash
+export JWT_SECRET="$(openssl rand -hex 32)"
+```
+
+Compose exige la clave incluso para iniciar solo PostgreSQL. No la subas a Git; si la cambiás, los tokens anteriores dejan de funcionar. Las pruebas Maven generan su propia clave y no necesitan esta variable.
+
+Compose publica PostgreSQL, la API y el frontend (incluido el proxy de `/api/`) solo en `127.0.0.1`. Por defecto, el seeder está desactivado: la base inicial contiene el usuario `demo@gimnasio.local`, pero no permite ingresar con las credenciales de desarrollo ni crea el administrador. Usá `POST /api/auth/register` para crear un usuario. Si ya tenías un volumen con cuentas demo, desactivar el seeder no las elimina ni cambia sus contraseñas.
+
 ### Opción A: Stack completo con Docker Compose
 
 1. Levantar PostgreSQL 16, backend (Spring Boot) y frontend (React + Nginx):
@@ -31,7 +41,7 @@ Aplicación web para crear y administrar rutinas de gimnasio con ejercicios reut
    ```
 3. Iniciar la API en local (`http://localhost:8080`):
    ```bash
-   mvn -f backend/pom.xml spring-boot:run
+   SERVER_ADDRESS=127.0.0.1 mvn -f backend/pom.xml spring-boot:run
    ```
 4. En otra terminal, instalar dependencias e iniciar el frontend responsive (`http://localhost:5173`):
    ```bash
@@ -62,18 +72,18 @@ HTTP Request -> SecurityFilterChain -> JwtAuthenticationFilter -> SecurityContex
 
 | Variable | Uso | Nota |
 |---|---|---|
-| `JWT_SECRET` | Clave HMAC (mínimo 32 bytes UTF-8) para firmar/verificar JWT | En producción debe sobrescribirse con un secreto fuerte fuera de Git |
+| `JWT_SECRET` | Clave HMAC (mínimo 32 bytes UTF-8) para firmar/verificar JWT | Obligatoria, sin valor predeterminado. Usá una clave aleatoria distinta por entorno |
 | `JWT_EXPIRATION_MINUTES` | Duración del JWT en minutos (default `60`) | |
-| `APP_DEV_SEED_ENABLED` | Habilita `DevUserSeeder` en local (`false` por defecto en `application.yml`, `true` en `docker-compose.yml` y `.env.example`) | Mantener en `false` en producción |
+| `APP_DEV_SEED_ENABLED` | Habilita `DevUserSeeder` (`false` por defecto en Spring y Compose) | Activar solo con una base local descartable |
 
 ## Cómo probar Spring Security + JWT en Swagger UI
 
-1. Levantá PostgreSQL y el backend con el seeder de desarrollo habilitado:
+1. Con `JWT_SECRET` exportada y una base local descartable, levantá PostgreSQL y el backend con el seeder habilitado:
    ```bash
    docker compose up -d postgres
-   APP_DEV_SEED_ENABLED=true mvn -f backend/pom.xml spring-boot:run
+   SERVER_ADDRESS=127.0.0.1 APP_DEV_SEED_ENABLED=true mvn -f backend/pom.xml spring-boot:run
    ```
-   Cuentas locales creadas por `DevUserSeeder`:
+   Credenciales locales habilitadas por `DevUserSeeder`:
    - Usuario estándar (`USER`): `demo@gimnasio.local` / `demo1234`
    - Administrador (`ADMIN`): `admin@gimnasio.local` / `admin1234`
 2. Abrí `http://localhost:8080/swagger-ui.html`.
