@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, setOnSessionExpired } from './api';
+import { api, setOnExternalSessionStarted, setOnSessionExpired } from './api';
 import { AuthScreen } from './components/AuthScreen';
 import { CambiarPasswordPanel } from './components/CambiarPasswordPanel';
 import { CrearEjercicioForm } from './components/CrearEjercicioForm';
@@ -22,7 +22,10 @@ export function App() {
   const [errorConexionAuth, setErrorConexionAuth] = useState<string | null>(null);
   const [mostrarCambioPassword, setMostrarCambioPassword] = useState(false);
   const [falloCierre, setFalloCierre] = useState(false);
+  const falloCierreRef = useRef(false);
   const [cerrandoSesion, setCerrandoSesion] = useState(false);
+  const [cambiandoPassword, setCambiandoPassword] = useState(false);
+  const authMutationRef = useRef<'password' | 'logout' | null>(null);
 
   const [rutinas, setRutinas] = useState<RutinaResumen[]>([]);
   const [ejercicios, setEjercicios] = useState<Ejercicio[]>([]);
@@ -136,8 +139,16 @@ export function App() {
       setUsuario(null);
       setAvisoAuth('Tu sesión expiró. Iniciá sesión nuevamente.');
     });
+    setOnExternalSessionStarted(() => {
+      if (falloCierreRef.current) {
+        falloCierreRef.current = false;
+        setFalloCierre(false);
+        setAvisoAuth('Otra pestaña inició una sesión nueva en este navegador.');
+      }
+    });
     return () => {
       setOnSessionExpired(null);
+      setOnExternalSessionStarted(null);
     };
   }, [limpiarEstadoUsuario]);
 
@@ -173,6 +184,7 @@ export function App() {
     void verificarSesion();
     return () => {
       bootstrapIdRef.current += 1;
+      sessionEpochRef.current += 1;
     };
   }, [verificarSesion]);
 
@@ -187,28 +199,44 @@ export function App() {
   }
 
   async function handleLogout() {
-    if (cerrandoSesion) return;
+    if (authMutationRef.current) return;
+    authMutationRef.current = 'logout';
     setCerrandoSesion(true);
+    bootstrapIdRef.current += 1;
+    setVerificandoSesion(false);
     limpiarEstadoUsuario();
     setUsuario(null);
     setAvisoAuth(null);
     try {
       await api.logout();
+      falloCierreRef.current = false;
       setFalloCierre(false);
     } catch {
+      falloCierreRef.current = true;
       setFalloCierre(true);
     } finally {
+      authMutationRef.current = null;
       setCerrandoSesion(false);
     }
   }
 
   async function handleCambiarPassword(payload: CambiarPasswordPayload) {
+    if (authMutationRef.current) throw new Error('Esperá a que termine la operación de cuenta en curso.');
+    authMutationRef.current = 'password';
+    setCambiandoPassword(true);
     const sessionEpoch = sessionEpochRef.current;
-    await api.cambiarPassword(payload);
-    if (sessionEpoch !== sessionEpochRef.current) return;
-    limpiarEstadoUsuario();
-    setUsuario(null);
-    setAvisoAuth('Contraseña actualizada. Iniciá sesión con tu nueva contraseña.');
+    try {
+      await api.cambiarPassword(payload);
+      if (sessionEpoch !== sessionEpochRef.current) return;
+      limpiarEstadoUsuario();
+      setUsuario(null);
+      setAvisoAuth('Contraseña actualizada. Iniciá sesión con tu nueva contraseña.');
+    } catch (error) {
+      if (sessionEpoch === sessionEpochRef.current) throw error;
+    } finally {
+      authMutationRef.current = null;
+      setCambiandoPassword(false);
+    }
   }
 
   async function handleCrearRutina(event: FormEvent) {
@@ -397,6 +425,7 @@ export function App() {
               <button
                 type="button"
                 className="btn-secondary"
+                disabled={cambiandoPassword}
                 onClick={() => setMostrarCambioPassword((prev) => !prev)}
               >
                 Cambiar contraseña
@@ -404,7 +433,7 @@ export function App() {
               <button
                 type="button"
                 className="btn-danger-ghost"
-                disabled={cerrandoSesion}
+                disabled={cerrandoSesion || cambiandoPassword}
                 onClick={() => void handleLogout()}
               >
                 {cerrandoSesion ? 'Saliendo...' : 'Cerrar sesión'}

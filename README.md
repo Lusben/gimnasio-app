@@ -145,7 +145,9 @@ HTTP Request -> SecurityFilterChain -> JwtAuthenticationFilter -> SecurityContex
    - **Application → Local Storage / Session Storage:** no se guarda ningún token (`accessToken` vive solo en memoria).
    - **Application → Cookies:** `refresh_token` (`HttpOnly`, `Path=/api/auth`) y `XSRF-TOKEN` (`Path=/`).
    - Al recargar con `F5`, React pide `GET /api/auth/csrf` (si falta la cookie) y `POST /api/auth/refresh` con `X-XSRF-TOKEN` para restaurar la sesión automáticamente.
-   - Desde la barra superior podés probar **Cambiar contraseña** (cierra la sesión y revoca refresh tokens) y **Cerrar sesión**.
+   - Desde la barra superior podés probar **Cambiar contraseña** (cierra la sesión y revoca refresh tokens) y **Cerrar sesión**. No se pueden iniciar ambas operaciones a la vez en la misma pestaña.
+   - Mientras se muestra **Cerrando sesión...**, quedan ocultos los datos y el acceso. Si falla el cierre o pasan 8 segundos sin confirmación, elegí **Reintentar**. La sesión del servidor podría seguir activa.
+   - Con Web Locks, las pestañas del mismo origen se turnan para iniciar sesión, registrarse, cambiar la contraseña, renovar o cerrar la sesión. Sin esa API, todas esas operaciones se serializan en la cola local de la pestaña. Si otra pestaña reemplazó la sesión (`BroadcastChannel`), reintentar un cierre fallido no revoca la cuenta nueva; al cambiar contraseña, el backend tampoco borra una cookie activa perteneciente a otro usuario. Si la renovación devuelve otra cuenta, React no reenvía la operación.
 
 ## Pendientes de Etapa 3
 
