@@ -1,6 +1,7 @@
 package com.gimnasio.auth;
 
 import com.gimnasio.auth.dto.AuthResponse;
+import com.gimnasio.auth.dto.CambiarPasswordRequest;
 import com.gimnasio.auth.dto.LoginRequest;
 import com.gimnasio.auth.dto.RegisterRequest;
 import com.gimnasio.auth.dto.UsuarioResponse;
@@ -8,6 +9,7 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -40,5 +42,11 @@ public class AuthController {
     @GetMapping("/me")
     public UsuarioResponse me() {
         return authService.me();
+    }
+
+    @PatchMapping("/me/password")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void cambiarPassword(@Valid @RequestBody CambiarPasswordRequest request) {
+        authService.cambiarPassword(request);
     }
 }

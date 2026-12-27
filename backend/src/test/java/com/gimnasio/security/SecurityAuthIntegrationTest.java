@@ -284,6 +284,110 @@ class SecurityAuthIntegrationTest {
                 .andExpect(jsonPath("$.components.securitySchemes.bearerAuth.bearerFormat").value("JWT"));
     }
 
+    @Test
+    void cambiarPasswordValidaTokenYClaveActual() throws Exception {
+        String email = "cambiar-password-" + UUID.randomUUID() + "@gimnasio.local";
+        String password = "password123";
+        String newPassword = "newPassword456";
+
+        // 1. Without token -> 401 ProblemDetail JSON
+        mockMvc.perform(patch("/api/auth/me/password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "passwordActual": "%s",
+                                  "passwordNueva": "%s"
+                                }
+                                """.formatted(password, newPassword)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(401));
+
+        // Register user
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "email": "%s",
+                                  "nombre": "Test Cambiar Password",
+                                  "password": "%s"
+                                }
+                                """.formatted(email, password)))
+                .andExpect(status().isCreated());
+
+        // Login to get token
+        String loginJson = mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "email": "%s",
+                                  "password": "%s"
+                                }
+                                """.formatted(email, password)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String bearer = "Bearer " + objectMapper.readTree(loginJson).get("accessToken").asText();
+
+        // 2. Wrong current password -> 401
+        mockMvc.perform(patch("/api/auth/me/password")
+                        .header(HttpHeaders.AUTHORIZATION, bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "passwordActual": "otraClave123",
+                                  "passwordNueva": "%s"
+                                }
+                                """.formatted(newPassword)))
+                .andExpect(status().isUnauthorized());
+
+        // 3. Too short new password -> 400
+        mockMvc.perform(patch("/api/auth/me/password")
+                        .header(HttpHeaders.AUTHORIZATION, bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "passwordActual": "%s",
+                                  "passwordNueva": "123"
+                                }
+                                """.formatted(password)))
+                .andExpect(status().isBadRequest());
+
+        // 4. Change password with correct current password -> 204
+        mockMvc.perform(patch("/api/auth/me/password")
+                        .header(HttpHeaders.AUTHORIZATION, bearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "passwordActual": "%s",
+                                  "passwordNueva": "%s"
+                                }
+                                """.formatted(password, newPassword)))
+                .andExpect(status().isNoContent());
+
+        // Attempt to login with old password should fail
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "email": "%s",
+                                  "password": "%s"
+                                }
+                                """.formatted(email, password)))
+                .andExpect(status().isUnauthorized());
+
+        // Login with new password should succeed
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "email": "%s",
+                                  "password": "%s"
+                                }
+                                """.formatted(email, newPassword)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isString());
+    }
+
     private String registerAndGetBearer(String prefix) throws Exception {
         String email = prefix + "-" + UUID.randomUUID() + "@gimnasio.local";
         String body = mockMvc.perform(post("/api/auth/register")

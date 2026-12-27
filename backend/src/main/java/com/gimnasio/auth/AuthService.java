@@ -1,6 +1,7 @@
 package com.gimnasio.auth;
 
 import com.gimnasio.auth.dto.AuthResponse;
+import com.gimnasio.auth.dto.CambiarPasswordRequest;
 import com.gimnasio.auth.dto.LoginRequest;
 import com.gimnasio.auth.dto.RegisterRequest;
 import com.gimnasio.auth.dto.UsuarioResponse;
@@ -73,6 +74,21 @@ public class AuthService {
         Usuario usuario = usuarioRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado: " + userId));
         return UsuarioResponse.from(usuario);
+    }
+
+
+    @Transactional
+    public void cambiarPassword(CambiarPasswordRequest request) {
+        Long userId = currentUserProvider.getCurrentUserId();
+        Usuario usuario = usuarioRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Usuario no encontrado: " + userId));
+
+        if (!passwordEncoder.matches(request.passwordActual(), usuario.getPasswordHash())) {
+            throw new InvalidCredentialsException("La contraseña actual es incorrecta");
+        }
+
+        usuario.setPasswordHash(passwordEncoder.encode(request.passwordNueva()));
+        usuarioRepository.save(usuario);
     }
 
     private String normalizeEmail(String email) {
