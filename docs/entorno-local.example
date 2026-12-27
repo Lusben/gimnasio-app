@@ -1,0 +1,4 @@
+# Desarrollo local: pasá este archivo con docker compose --env-file.
+# Exportá JWT_SECRET en tu terminal. Sin clave, Compose debe fallar.
+JWT_SECRET=
+APP_DEV_SEED_ENABLED=false

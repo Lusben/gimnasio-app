@@ -10,7 +10,9 @@ Antes de usar cualquiera de las dos opciones, generá una clave local en la term
 export JWT_SECRET="$(openssl rand -hex 32)"
 ```
 
-Compose exige la clave incluso para iniciar solo PostgreSQL. No la subas a Git; si la cambiás, los tokens anteriores dejan de funcionar. Las pruebas Maven generan su propia clave y no necesitan esta variable.
+Usá [la plantilla local](docs/entorno-local.example) desde la raíz del repositorio. **No copies `.env.example`**: la plantilla anterior no representa los valores recomendados. Los comandos de abajo pasan la nueva plantilla directamente, sin crear ni sobrescribir tu `.env`. Las variables exportadas en la terminal tienen prioridad: para una sesión normal ejecutá `unset APP_DEV_SEED_ENABLED`.
+
+Compose exige la clave incluso para iniciar solo PostgreSQL. No la subas a Git; si la cambiás, los JWT anteriores dejan de funcionar. Las pruebas Maven generan su propia clave.
 
 Compose publica PostgreSQL, la API y el frontend (incluido el proxy de `/api/`) solo en `127.0.0.1`. Por defecto, el seeder está desactivado: la base inicial contiene el usuario `demo@gimnasio.local`, pero no permite ingresar con las credenciales de desarrollo ni crea el administrador. Usá `POST /api/auth/register` para crear un usuario. Si ya tenías un volumen con cuentas demo, desactivar el seeder no las elimina ni cambia sus contraseñas.
 
@@ -18,7 +20,7 @@ Compose publica PostgreSQL, la API y el frontend (incluido el proxy de `/api/`) 
 
 1. Levantar PostgreSQL 16, backend (Spring Boot) y frontend (React + Nginx):
    ```bash
-   docker compose up -d --build
+   docker compose --env-file docs/entorno-local.example up -d --build
    ```
 2. Abrir la aplicación y la documentación:
    - Frontend: `http://localhost:5173` (Nginx redirige `/api/` al backend dentro de la red de Docker)
@@ -26,14 +28,14 @@ Compose publica PostgreSQL, la API y el frontend (incluido el proxy de `/api/`) 
    - OpenAPI JSON: `http://localhost:8080/v3/api-docs`
 3. Detener los servicios (los datos de PostgreSQL se conservan en el volumen):
    ```bash
-   docker compose down
+   docker compose --env-file docs/entorno-local.example down
    ```
 
 ### Opción B: Desarrollo local (con hot reload)
 
 1. Levantar solo PostgreSQL 16:
    ```bash
-   docker compose up -d postgres
+   docker compose --env-file docs/entorno-local.example up -d postgres
    ```
 2. Ejecutar las pruebas del backend (PostgreSQL real vía Testcontainers):
    ```bash
@@ -66,7 +68,7 @@ HTTP Request -> SecurityFilterChain -> JwtAuthenticationFilter -> SecurityContex
 | **Controller** | Expone endpoints REST, valida entrada (`@Valid`) y devuelve códigos HTTP | `AuthController`, `AdminController`, `RutinaController`, `EjercicioController` |
 | **Service** | Aplica reglas de negocio, controla propiedad por usuario (`CurrentUserProvider`) y abre transacciones | `AuthService`, `RutinaService`, `EjercicioService` |
 | **Repository** | Ejecuta consultas SQL/JPQL (incluyendo `JOIN FETCH` para evitar N+1) | `UsuarioRepository`, `RutinaRepository`, `RutinaEjercicioRepository` |
-| **Flyway + PostgreSQL** | Versiona el esquema (`V1`, `V2`, `V3`) y garantiza integridad (`CHECK`, `UNIQUE`, `FK`) | `V1__create_initial_schema.sql`, `V3__add_auth_columns_to_usuarios.sql` |
+| **Flyway + PostgreSQL** | Versiona el esquema (`V1` a `V4`) y garantiza integridad (`CHECK`, `UNIQUE`, `FK`) | `V1__create_initial_schema.sql`, `V3__add_auth_columns_to_usuarios.sql`, `V4__create_refresh_tokens_table.sql` |
 
 ## Variables de entorno de seguridad
 
@@ -78,13 +80,13 @@ HTTP Request -> SecurityFilterChain -> JwtAuthenticationFilter -> SecurityContex
 | `REFRESH_COOKIE_NAME` | Nombre de la cookie `HttpOnly` del Refresh Token (default `refresh_token`) | Restringida a `Path=/api/auth` |
 | `REFRESH_COOKIE_SECURE` | Marca `Secure` en cookies de refresh y CSRF (default `false` en local) | Activar en `true` en producción (HTTPS) |
 | `REFRESH_COOKIE_SAME_SITE` | Atributo `SameSite` de cookies (`Lax` por defecto) | |
-| `APP_DEV_SEED_ENABLED` | Habilita `DevUserSeeder` (`false` por defecto en Spring y Compose) | Activar solo con una base local descartable |
+| `APP_DEV_SEED_ENABLED` | Habilita `DevUserSeeder` (`false` por defecto en Spring y Compose) | Solo para bases descartables: al reiniciar con el seeder activo se restablecen las credenciales y roles de prueba |
 
 ## Cómo probar Spring Security + JWT en Swagger UI
 
 1. Con `JWT_SECRET` exportada y una base local descartable, levantá PostgreSQL y el backend con el seeder habilitado:
    ```bash
-   docker compose up -d postgres
+   docker compose --env-file docs/entorno-local.example up -d postgres
    SERVER_ADDRESS=127.0.0.1 APP_DEV_SEED_ENABLED=true mvn -f backend/pom.xml spring-boot:run
    ```
    Credenciales locales habilitadas por `DevUserSeeder`:
@@ -134,7 +136,7 @@ HTTP Request -> SecurityFilterChain -> JwtAuthenticationFilter -> SecurityContex
    ```bash
    npm --prefix frontend run dev
    ```
-   También podés levantar todo el stack con `docker compose up -d --build`.
+   También podés levantar todo el stack con `docker compose --env-file docs/entorno-local.example up -d --build`.
 2. Abrí `http://localhost:5173`.
    - En desarrollo, Vite redirige `/api` a `http://localhost:8080`.
    - En Docker Compose, Nginx redirige `/api/` al servicio `backend:8080`.

@@ -375,8 +375,8 @@ la interfaz React.
 == Orden elegido: primero entender el flujo, después automatizarlo en la web
 
 Se decidió implementar primero la autenticación usando un *token JWT* enviado manualmente en
-el encabezado `Authorization: Bearer` y probarlo desde Swagger UI, dejando la integración con
-React y las cookies para el paso siguiente. Un *JWT* (*JSON Web Token*) es un pase digital
+el encabezado `Authorization: Bearer` y probarlo desde Swagger UI. Luego se integraron
+React y las cookies. Un *JWT* (*JSON Web Token*) es un pase digital
 firmado por el servidor que contiene la identidad básica del usuario (identificador, correo,
 rol y fecha de vencimiento).
 
@@ -507,8 +507,8 @@ en base de datos y protegida en una cookie `HttpOnly` que JavaScript no puede le
 
 #decision(
   "Decisión tomada: Variante A (Access Token corto + Refresh Token en cookie HttpOnly)",
-  [Para el siguiente paso de la Etapa 3 (*T4*) se implementará la *Variante A*: pase corto de 15 minutos sin estado en el filtro, y Refresh Token guardado con hash en PostgreSQL, enviado en cookie `HttpOnly` con rotación y protección *CSRF* (defensa que impide que otro sitio web envíe peticiones aprovechando la cookie automática del navegador).],
-  [Se trata de una aplicación de rutinas de gimnasio, no de un banco ni de una plataforma de pagos. Exigir revocación en cero segundos a costa de consultar la base en cada clic no aporta un beneficio proporcional. La Variante A es el estándar moderno de la industria para aplicaciones web con React, cuida los recursos de la base de datos y protege bien la cuenta sin interrumpir al usuario.],
+  [*T4* incorporó la tabla `refresh_tokens` en `V4`. PostgreSQL guarda el hash del token de renovación. El navegador envía el original en una cookie `HttpOnly`. Al renovar, el servidor exige protección *CSRF* y reemplaza el token usado.],
+  [*T3* mantiene el JWT en memoria. Tras una recarga, React intenta recuperar la sesión. Si la renovación devuelve otra cuenta, no repite la operación. Al salir se ocultan los datos; si el servidor no confirma el cierre, la interfaz advierte que la cuenta puede seguir activa y permite reintentar.],
 )
 
 #nota(
@@ -523,7 +523,7 @@ en base de datos y protegida en una cookie `HttpOnly` que JavaScript no puede le
 
 // ======================= SECCIÓN 5 =======================
 
-= 5. Qué falta para completar el camino
+= 5. Estado de las etapas y próximos pasos
 
 Este registro se irá actualizando a medida que se cierren las próximas unidades de trabajo.
 
@@ -552,13 +552,13 @@ Este registro se irá actualizando a medida que se cierren las próximas unidade
     ),
     (
       [*T4 · Refresh y cookie HttpOnly*],
-      [Implementar *Variante A*: tabla de Refresh Tokens, rotación, cookie `HttpOnly`, CSRF y revocación al salir o cambiar contraseña.],
-      badge("Siguiente", bg: warn-bg, fg: warn-text, bd: warn-border),
+      [Migración `V4`, rotación, cookie `HttpOnly`, CSRF y revocación al salir o cambiar contraseña.],
+      badge("Hecho", bg: ok-bg, fg: ok-text, bd: ok-border),
     ),
     (
       [*T3 · Integración en React*],
       [Pantallas de acceso, cambio de clave y renovación silenciosa del Access Token en memoria.],
-      badge("Pendiente", bg: surface, fg: muted, bd: border),
+      badge("Hecho", bg: ok-bg, fg: ok-text, bd: ok-border),
     ),
     (
       [*Etapa 4 · Despliegue real*],
@@ -572,6 +572,6 @@ Este registro se irá actualizando a medida que se cierren las próximas unidade
 #v(10pt)
 #text(size: 8.8pt, fill: muted)[
   *Nota final:* Este documento forma parte del repositorio en `docs/DECISIONES_INGENIERIA.pdf`
-  y su fuente editable está en `docs/DECISIONES_INGENIERIA.typ`. Al completar T4, T3 y la
-  Etapa 4 se agregará la sección correspondiente con sus nuevas decisiones.
+  y su fuente editable está en `docs/DECISIONES_INGENIERIA.typ`. La etapa 4 incorporará
+  las decisiones de despliegue y operación.
 ]
