@@ -68,6 +68,7 @@ export interface Usuario {
 
 export interface AuthResponse {
   accessToken: string;
+  sessionId: string;
   tokenType: string;
   expiresInSeconds: number;
   usuario: Usuario;

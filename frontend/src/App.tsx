@@ -22,7 +22,7 @@ export function App() {
   const [errorConexionAuth, setErrorConexionAuth] = useState<string | null>(null);
   const [mostrarCambioPassword, setMostrarCambioPassword] = useState(false);
   const [falloCierre, setFalloCierre] = useState(false);
-  const falloCierreRef = useRef(false);
+  const estadoCierreRef = useRef<'fallido' | 'reemplazado' | null>(null);
   const [cerrandoSesion, setCerrandoSesion] = useState(false);
   const [cambiandoPassword, setCambiandoPassword] = useState(false);
   const authMutationRef = useRef<'password' | 'logout' | null>(null);
@@ -140,8 +140,8 @@ export function App() {
       setAvisoAuth('Tu sesión expiró. Iniciá sesión nuevamente.');
     });
     setOnExternalSessionStarted(() => {
-      if (falloCierreRef.current) {
-        falloCierreRef.current = false;
+      if (authMutationRef.current === 'logout' || estadoCierreRef.current === 'fallido') {
+        estadoCierreRef.current = 'reemplazado';
         setFalloCierre(false);
         setAvisoAuth('Otra pestaña inició una sesión nueva en este navegador.');
       }
@@ -199,8 +199,9 @@ export function App() {
   }
 
   async function handleLogout() {
-    if (authMutationRef.current) return;
+    if (authMutationRef.current || (!usuario && estadoCierreRef.current !== 'fallido')) return;
     authMutationRef.current = 'logout';
+    estadoCierreRef.current = null;
     setCerrandoSesion(true);
     bootstrapIdRef.current += 1;
     setVerificandoSesion(false);
@@ -209,11 +210,12 @@ export function App() {
     setAvisoAuth(null);
     try {
       await api.logout();
-      falloCierreRef.current = false;
       setFalloCierre(false);
     } catch {
-      falloCierreRef.current = true;
-      setFalloCierre(true);
+      if (estadoCierreRef.current !== 'reemplazado') {
+        estadoCierreRef.current = 'fallido';
+        setFalloCierre(true);
+      }
     } finally {
       authMutationRef.current = null;
       setCerrandoSesion(false);

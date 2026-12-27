@@ -104,10 +104,10 @@ HTTP Request -> SecurityFilterChain -> JwtAuthenticationFilter -> SecurityContex
 | Método y ruta | Acceso | Acción |
 |---|---|---|
 | `GET /api/auth/csrf` | Público | Emite la cookie `XSRF-TOKEN` para protección CSRF |
-| `POST /api/auth/register` | Público | Registra un usuario nuevo (`USER`), emite Access JWT (15 min) y cookie `HttpOnly` de refresh |
-| `POST /api/auth/login` | Público | Autentica con email y contraseña, emite Access JWT (15 min) y cookie `HttpOnly` de refresh |
+| `POST /api/auth/register` | Público | Registra un usuario nuevo (`USER`), emite Access JWT (15 min por defecto) y cookie `HttpOnly` de refresh |
+| `POST /api/auth/login` | Público | Autentica con email y contraseña, emite Access JWT (15 min por defecto) y cookie `HttpOnly` de refresh |
 | `POST /api/auth/refresh` | Cookie + CSRF | Rota el Refresh Token `HttpOnly`, detecta reuso revocando la familia y devuelve un nuevo Access JWT |
-| `POST /api/auth/logout` | Cookie + CSRF | Revoca la sesión de refresh actual y limpia la cookie `HttpOnly` |
+| `POST /api/auth/logout` | Cookie + CSRF | Con `sessionId`, revoca la familia y limpia la cookie solo si coinciden. Sin cuerpo, cierra la sesión de la cookie recibida. |
 | `GET /api/auth/me` | Autenticado | Devuelve el usuario reconocido desde el JWT |
 | `PATCH /api/auth/me/password` | Autenticado | Cambia la contraseña actual y revoca todos los Refresh Tokens del usuario |
 | `GET /api/admin/resumen` | `ADMIN` | Devuelve conteos globales de usuarios, rutinas y ejercicios |
@@ -146,8 +146,16 @@ HTTP Request -> SecurityFilterChain -> JwtAuthenticationFilter -> SecurityContex
    - **Application → Cookies:** `refresh_token` (`HttpOnly`, `Path=/api/auth`) y `XSRF-TOKEN` (`Path=/`).
    - Al recargar con `F5`, React pide `GET /api/auth/csrf` (si falta la cookie) y `POST /api/auth/refresh` con `X-XSRF-TOKEN` para restaurar la sesión automáticamente.
    - Desde la barra superior podés probar **Cambiar contraseña** (cierra la sesión y revoca refresh tokens) y **Cerrar sesión**. No se pueden iniciar ambas operaciones a la vez en la misma pestaña.
-   - Mientras se muestra **Cerrando sesión...**, quedan ocultos los datos y el acceso. Si falla el cierre o pasan 8 segundos sin confirmación, elegí **Reintentar**. La sesión del servidor podría seguir activa.
-   - Con Web Locks, las pestañas del mismo origen se turnan para iniciar sesión, registrarse, cambiar la contraseña, renovar o cerrar la sesión. Sin esa API, todas esas operaciones se serializan en la cola local de la pestaña. Si otra pestaña reemplazó la sesión (`BroadcastChannel`), reintentar un cierre fallido no revoca la cuenta nueva; al cambiar contraseña, el backend tampoco borra una cookie activa perteneciente a otro usuario. Si la renovación devuelve otra cuenta, React no reenvía la operación.
+   - Mientras se muestra **Cerrando sesión...**, quedan ocultos los datos y el acceso. Si falla el cierre o pasan 8 segundos sin confirmación, la sesión del servidor podría seguir activa. Elegí **Reintentar** si sigue disponible.
+   - Con Web Locks, las pestañas del mismo origen se turnan para cada petición que modifica la cookie. Sin esa API, la cola solo ordena las operaciones de una misma pestaña. El cambio de contraseña libera el bloqueo antes de renovar y volver a intentar el PATCH. Si la renovación devuelve otra cuenta, React no reenvía la operación.
+
+### Cierre de sesión y varias pestañas
+
+El registro, el login y la renovación devuelven `sessionId`: un UUID que identifica la familia de renovación. No es una credencial. Se conserva al rotar el refresh token y cambia con cada nuevo inicio de sesión, incluso para la misma cuenta.
+
+React rechaza respuestas de acceso o renovación sin un `sessionId` válido: actualizá primero el backend. El navegador podría conservar la cookie si el servidor ya la emitió. React guarda el identificador en memoria y lo envía al cerrar sesión, también al reintentar. El cuerpo es JSON (`{"sessionId":"<UUID de la sesión original>"}`). La cookie `HttpOnly` y la protección CSRF siguen siendo necesarias. Si la cookie ya corresponde a otra sesión, el servidor responde `204` sin revocar esa familia ni borrar su cookie. Los clientes anteriores que llaman sin cuerpo no tienen esta comprobación.
+
+`BroadcastChannel` comunica solo `{ type: 'session-replaced' }`: permite retirar un reintento obsoleto, pero no cancela el primer cierre. Si un login de la misma pestaña se procesa antes del primer cierre en la cola, se cierra esa sesión recién iniciada. Un reintento nunca cambia de familia. El servidor comprueba la cookie recibida en cada solicitud. Al cambiar la contraseña conserva una cookie activa de otra cuenta y revoca las sesiones de renovación de la cuenta autenticada. El servidor no controla el orden en que un navegador sin Web Locks recibe respuestas de distintas pestañas.
 
 ## Pendientes de Etapa 3
 

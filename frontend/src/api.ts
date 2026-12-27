@@ -42,7 +42,7 @@ let localCookieQueue: Promise<void> | null = null;
 let authMutation: 'password' | 'logout' | null = null;
 let authChannel: BroadcastChannel | null = null;
 let logoutSuperseded = false;
-let pendingLogoutFailed = false;
+let failedLogoutSessionId: string | null = null;
 let onSessionExpiredHandler: (() => void) | null = null;
 let onExternalSessionStartedHandler: (() => void) | null = null;
 
@@ -91,7 +91,7 @@ export function resetAuthStateForTests(): void {
   localCookieQueue = null;
   authMutation = null;
   logoutSuperseded = false;
-  pendingLogoutFailed = false;
+  failedLogoutSessionId = null;
   onSessionExpiredHandler = null;
   onExternalSessionStartedHandler = null;
 }
@@ -200,6 +200,12 @@ async function ensureCsrfToken(signal: AbortSignal): Promise<string | null> {
   return readCookie('XSRF-TOKEN');
 }
 
+function requireSessionId(data: AuthResponse): void {
+  if (typeof data?.sessionId !== 'string' || !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(data.sessionId)) {
+    throw new Error('Respuesta incompatible: falta un sessionId válido. La sesión del servidor podría seguir activa.');
+  }
+}
+
 async function doRefresh(epochAtStart: number, signal: AbortSignal): Promise<AuthResponse | null> {
   if (epochAtStart !== authEpoch) return null;
   const xsrf = await ensureCsrfToken(signal);
@@ -230,15 +236,18 @@ async function doRefresh(epochAtStart: number, signal: AbortSignal): Promise<Aut
     return null;
   }
 
-  if (session && data.usuario?.id !== session.usuario.id) {
+  requireSessionId(data);
+  if (session && (data.usuario?.id !== session.usuario.id || data.sessionId !== session.sessionId)) {
     return null;
   }
+  // A replacement notice predating this restoration belongs to the previous session.
+  if (!session) logoutSuperseded = false;
   session = data;
   return data;
 }
 
 function refreshSingleFlight(): Promise<AuthResponse | null> {
-  if (authMutation === 'logout') return Promise.resolve(null);
+  if (authMutation === 'logout' || failedLogoutSessionId) return Promise.resolve(null);
   if (refreshInFlight && refreshInFlightEpoch === authEpoch) {
     return refreshInFlight;
   }
@@ -339,10 +348,11 @@ function entrar(path: string, payload: LoginPayload | RegisterPayload, timeoutMe
       { auth: false, includeCredentials: true },
     );
     throwIfAborted(signal);
+    requireSessionId(data);
     authEpoch += 1;
     session = data;
     logoutSuperseded = false;
-    pendingLogoutFailed = false;
+    failedLogoutSessionId = null;
     notifySessionReplaced();
     return data;
   });
@@ -386,46 +396,50 @@ export const api = {
 
   logout: async (): Promise<void> => {
     if (authMutation) throw new Error(AUTH_MUTATION_PENDING);
-    if (pendingLogoutFailed && logoutSuperseded) {
-      pendingLogoutFailed = false;
-      logoutSuperseded = false;
-      authEpoch += 1;
-      session = null;
-      return;
-    }
-    if (!pendingLogoutFailed) {
-      logoutSuperseded = false;
-    }
+    const retry = failedLogoutSessionId !== null;
+    // Replacement notices carry no identity and may predate the current login.
+    // Only the server can decide whether a first logout matches the cookie.
+    if (!retry) logoutSuperseded = false;
+    let targetSessionId = failedLogoutSessionId ?? session?.sessionId;
     authMutation = 'logout';
-    authEpoch += 1;
+    let logoutEpoch = ++authEpoch;
     session = null;
     try {
       await withAuthCookieLock(
         'Se agotó el tiempo para cerrar la sesión. Volvé a intentar.',
         async (signal) => {
-          if (logoutSuperseded) {
-            pendingLogoutFailed = false;
-            return;
+          if (logoutEpoch !== authEpoch) {
+            // A login ahead of us may have installed a Bearer after the immediate clear.
+            // A stale retry must not clear that new login or change its target.
+            if (retry) return;
+            targetSessionId = session?.sessionId;
+            logoutEpoch = ++authEpoch;
+            session = null;
           }
+          // Never fall back to cookie-only logout. The server checks this binding even
+          // when another tab's replacement notification is absent or arrives late.
+          if (!targetSessionId || (retry && logoutSuperseded)) return;
           const xsrf = await ensureCsrfToken(signal);
           throwIfAborted(signal);
-          if (logoutSuperseded) {
-            pendingLogoutFailed = false;
-            return;
-          }
+          if (retry && logoutSuperseded) return;
           const response = await fetch(`${API_BASE}/api/auth/logout`, {
             method: 'POST',
             credentials: 'include',
-            headers: xsrf ? { 'X-XSRF-TOKEN': xsrf } : undefined,
+            headers: {
+              'Content-Type': 'application/json',
+              ...(xsrf ? { 'X-XSRF-TOKEN': xsrf } : {}),
+            },
+            body: JSON.stringify({ sessionId: targetSessionId }),
             signal,
           });
           if (!response.ok) throw new Error(await extractErrorMessage(response));
-          pendingLogoutFailed = false;
-          logoutSuperseded = false;
         },
       );
+      if (logoutEpoch === authEpoch) failedLogoutSessionId = null;
     } catch (error) {
-      pendingLogoutFailed = true;
+      if (logoutEpoch === authEpoch) {
+        failedLogoutSessionId = logoutSuperseded ? null : targetSessionId ?? null;
+      }
       throw error;
     } finally {
       authMutation = null;

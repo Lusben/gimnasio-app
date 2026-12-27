@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, resetAuthStateForTests, setOnSessionExpired } from './api';
+import { api, resetAuthStateForTests, setOnExternalSessionStarted, setOnSessionExpired } from './api';
 import type { AuthResponse } from './types';
 
-function makeAuthResponse(accessToken: string, email = 'ana@gimnasio.local'): AuthResponse {
+const FAMILY_A = '00000000-0000-4000-8000-000000000001';
+const FAMILY_B = '00000000-0000-4000-8000-000000000002';
+
+function makeAuthResponse(accessToken: string, email = 'ana@gimnasio.local', sessionId = FAMILY_A) {
   return {
     accessToken,
+    sessionId,
     tokenType: 'Bearer',
     expiresInSeconds: 900,
     usuario: {
@@ -13,7 +17,7 @@ function makeAuthResponse(accessToken: string, email = 'ana@gimnasio.local'): Au
       nombre: 'Ana',
       rol: 'USER',
     },
-  };
+  } satisfies AuthResponse & { sessionId: string };
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -32,6 +36,34 @@ function stubWebLocks() {
   });
   vi.stubGlobal('navigator', { locks: { request } });
   return request;
+}
+
+// Delivery is an explicit later step, with each recipient receiving a clone.
+function stubAuthChannel() {
+  const channels = new Set<MockBroadcastChannel>();
+  const deliver: (() => void)[] = [];
+  const post = vi.fn();
+  class MockBroadcastChannel {
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    constructor(readonly name: string) { channels.add(this); }
+    postMessage(data: unknown) {
+      post(data);
+      for (const peer of channels) {
+        if (peer === this || peer.name !== this.name) continue;
+        const message = JSON.parse(JSON.stringify(data));
+        deliver.push(() => {
+          if (channels.has(peer)) peer.onmessage?.({ data: message } as MessageEvent);
+        });
+      }
+    }
+    close() { channels.delete(this); }
+  }
+  vi.stubGlobal('BroadcastChannel', MockBroadcastChannel);
+  return {
+    otherTab: new MockBroadcastChannel('gimnasio:auth-session'),
+    post,
+    flush: () => deliver.splice(0).forEach((receive) => receive()),
+  };
 }
 
 const nuevoAcceso = {
@@ -56,9 +88,9 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
       removeItem: (key: string) => {
         data.delete(key);
       },
-      setItem: (key: string, value: string) => {
+      setItem: vi.fn((key: string, value: string) => {
         data.set(key, value);
-      },
+      }),
     } satisfies Storage;
   };
   let mockLocalStorage: Storage;
@@ -76,17 +108,20 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
   });
 
   afterEach(() => {
+    resetAuthStateForTests();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
   it('mantiene el accessToken solo en memoria tras login, registrar y restaurarSesion', async () => {
+    const open = vi.fn();
+    vi.stubGlobal('indexedDB', { open });
     fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-login')));
     await api.login({ email: 'ana@gimnasio.local', password: 'password123' });
     expect(mockLocalStorage.length).toBe(0);
     expect(mockSessionStorage.length).toBe(0);
 
-    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-reg'), 201));
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-reg', undefined, FAMILY_B), 201));
     await api.registrar({
       email: 'ana@gimnasio.local',
       nombre: 'Ana',
@@ -96,13 +131,17 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
     expect(mockSessionStorage.length).toBe(0);
 
     document.cookie = 'XSRF-TOKEN=csrf-abc; path=/';
-    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-refresh')));
-    await api.restaurarSesion();
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-refresh', undefined, FAMILY_B)));
+    await expect(api.restaurarSesion()).resolves.toMatchObject({ sessionId: FAMILY_B });
     expect(mockLocalStorage.length).toBe(0);
     expect(mockSessionStorage.length).toBe(0);
 
     fetchMock.mockResolvedValueOnce(jsonResponse([]));
     await api.listarRutinas();
+
+    expect(mockLocalStorage.setItem).not.toHaveBeenCalled();
+    expect(mockSessionStorage.setItem).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
 
     const [, init] = fetchMock.mock.calls[3];
     const headers = new Headers(init?.headers);
@@ -276,6 +315,21 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
     expect(new Headers(fetchMock.mock.calls[3][1]?.headers).has('Authorization')).toBe(false);
   });
 
+  it('no adopta otra familia de la misma cuenta durante un refresh protegido', async () => {
+    document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-inicial')));
+    await api.login(nuevoAcceso);
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({}, 401))
+      .mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-otra-familia', undefined, FAMILY_B)))
+      .mockResolvedValueOnce(jsonResponse([]));
+
+    await expect(api.crearRutina('Privada')).rejects.toThrow('Tu sesión expiró');
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/auth/login', '/api/rutinas', '/api/auth/refresh',
+    ]);
+  });
+
   it('espera el bloqueo de refresh de otra pestaña antes de leer CSRF y renueva una vez', async () => {
     let liberarBloqueo!: () => void;
     const otraPestana = new Promise<void>((resolve) => { liberarBloqueo = resolve; });
@@ -415,6 +469,9 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
 
   it('acota la espera de CSRF, aborta y permite reintentar sin enviar el cierre obsoleto', async () => {
     vi.useFakeTimers();
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-inicial')));
+    await api.login(nuevoAcceso);
+    fetchMock.mockClear();
     let resolverCsrf!: (response: Response) => void;
     fetchMock.mockReturnValueOnce(new Promise((resolve) => { resolverCsrf = resolve; }));
     const resultado = vi.fn();
@@ -432,12 +489,16 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
     await api.logout();
     resolverCsrf(new Response(null, { status: 204 }));
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0); // Drain the obsolete CSRF continuation before asserting.
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/csrf', '/api/auth/logout']);
+    expect(fetchMock.mock.calls[1][1]?.body).toBe(JSON.stringify({ sessionId: FAMILY_A }));
   });
 
   it('comparte el límite de ocho segundos entre CSRF y el POST de cierre', async () => {
     vi.useFakeTimers();
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-inicial')));
+    await api.login(nuevoAcceso);
+    fetchMock.mockClear();
     fetchMock.mockImplementationOnce(() => new Promise((resolve) => {
       setTimeout(() => {
         document.cookie = 'XSRF-TOKEN=csrf-tardio; path=/';
@@ -498,18 +559,22 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
     resolverCambio(new Response(null, { status: 204 }));
     await cambio;
 
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-para-cerrar')));
+    await api.login(nuevoAcceso);
     let resolverCierre!: (response: Response) => void;
     fetchMock.mockReturnValueOnce(new Promise((resolve) => { resolverCierre = resolve; }));
     const logout = api.logout();
     await expect(api.cambiarPassword(payload)).rejects.toThrow('operación de cuenta');
     await expect(api.restaurarSesion()).resolves.toBeNull();
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/me/password', '/api/auth/logout']);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/me/password', '/api/auth/login', '/api/auth/logout']);
     resolverCierre(new Response(null, { status: 204 }));
     await logout;
   });
 
   it('propaga fallos HTTP y de red al cerrar sesión', async () => {
     document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-inicial')));
+    await api.login(nuevoAcceso);
     fetchMock.mockResolvedValueOnce(jsonResponse({}, 503)).mockRejectedValueOnce(new Error('Sin red'));
     await expect(api.logout()).rejects.toThrow('503');
     await expect(api.logout()).rejects.toThrow('Sin red');
@@ -553,22 +618,26 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
     expect(new Headers(afterLogoutInit?.headers).get('Authorization')).toBeNull();
   });
 
-  it('sin Web Locks serializa refresh, logout y login en la cola local de la pestaña', async () => {
-    vi.stubGlobal('navigator', {});
+  it.each([false, true])('serializa refresh → login → logout (Web Locks: %s)', async (webLocks) => {
+    if (webLocks) stubWebLocks();
+    else vi.stubGlobal('navigator', {});
     document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
 
     const order: string[] = [];
     let resolverRefresh!: (res: Response) => void;
+    let avisarInicio!: () => void;
+    const iniciado = new Promise<void>((resolve) => { avisarInicio = resolve; });
     fetchMock.mockImplementation(async (input) => {
       if (input === '/api/auth/refresh') {
         order.push('refresh-start');
         return new Promise<Response>((resolve) => {
           resolverRefresh = resolve;
+          avisarInicio();
         });
       }
       if (input === '/api/auth/login') {
         order.push('login-start');
-        return jsonResponse(makeAuthResponse('token-nuevo', nuevoAcceso.email));
+        return jsonResponse(makeAuthResponse('token-nuevo', nuevoAcceso.email, FAMILY_B));
       }
       if (input === '/api/auth/logout') {
         order.push('logout-start');
@@ -578,12 +647,12 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
     });
 
     const refresh = api.restaurarSesion();
-    await Promise.resolve();
+    await iniciado;
     const login = api.login(nuevoAcceso);
     const logout = api.logout();
     await Promise.resolve();
 
-    // Neither login nor logout may start while refresh still holds localCookieQueue.
+    // Neither login nor logout may start while refresh holds the cookie queue.
     expect(order).toEqual(['refresh-start']);
 
     resolverRefresh(jsonResponse(makeAuthResponse('token-viejo')));
@@ -591,54 +660,188 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
     await login;
     await logout;
     expect(order).toEqual(['refresh-start', 'login-start', 'logout-start']);
+    const logoutInit = fetchMock.mock.lastCall?.[1];
+    fetchMock.mockResolvedValueOnce(jsonResponse([]));
+    await api.listarRutinas();
+    expect(new Headers(fetchMock.mock.lastCall?.[1]?.headers).get('Authorization')).toBeNull();
+    expect(logoutInit?.body).toBe(JSON.stringify({ sessionId: FAMILY_B }));
+  });
+
+  it.each([false, true])('serializa logout → login y conserva el nuevo Bearer (Web Locks: %s)', async (webLocks) => {
+    if (webLocks) stubWebLocks();
+    else vi.stubGlobal('navigator', {});
+    document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-a')));
+    await api.login(nuevoAcceso);
+    let resolverCierre!: (response: Response) => void;
+    let avisarInicio!: () => void;
+    const iniciado = new Promise<void>((resolve) => { avisarInicio = resolve; });
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => {
+      resolverCierre = resolve;
+      avisarInicio();
+    })).mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-b', nuevoAcceso.email, FAMILY_B)));
+
+    const logout = api.logout();
+    await iniciado;
+    const login = api.login(nuevoAcceso);
+    await Promise.resolve();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/login', '/api/auth/logout']);
+    resolverCierre(new Response(null, { status: 204 }));
+    await Promise.all([logout, login]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/auth/login', '/api/auth/logout', '/api/auth/login',
+    ]);
+    expect(fetchMock.mock.calls[1][1]?.body).toBe(JSON.stringify({ sessionId: FAMILY_A }));
+    fetchMock.mockResolvedValueOnce(jsonResponse([]));
+    await api.listarRutinas();
+    expect(new Headers(fetchMock.mock.lastCall?.[1]?.headers).get('Authorization')).toBe('Bearer token-b');
   });
 
   it('omite el reintento de logout si otra pestaña reemplazó la sesión vía BroadcastChannel', async () => {
-    const channels = new Map<string, Set<MockBroadcastChannel>>();
-    class MockBroadcastChannel {
-      name: string;
-      onmessage: ((event: MessageEvent) => void) | null = null;
-      constructor(name: string) {
-        this.name = name;
-        let peers = channels.get(name);
-        if (!peers) {
-          peers = new Set();
-          channels.set(name, peers);
-        }
-        peers.add(this);
-      }
-      postMessage(data: unknown) {
-        for (const peer of channels.get(this.name) ?? []) {
-          if (peer !== this) {
-            peer.onmessage?.({ data } as MessageEvent);
-          }
-        }
-      }
-      close() {
-        channels.get(this.name)?.delete(this);
-      }
-    }
-    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel);
+    const { flush, otherTab, post } = stubAuthChannel();
     document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
-
     const onExternal = vi.fn();
-    const { setOnExternalSessionStarted } = await import('./api');
+    const onOtherTab = vi.fn();
+    otherTab.onmessage = onOtherTab;
     setOnExternalSessionStarted(onExternal);
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-inicial')));
+    await api.login(nuevoAcceso);
+    expect(post.mock.calls).toEqual([[{ type: 'session-replaced' }]]);
+    expect(onOtherTab).not.toHaveBeenCalled();
+    flush();
+    expect(onOtherTab).toHaveBeenCalledExactlyOnceWith({ data: { type: 'session-replaced' } });
+    expect(onExternal).not.toHaveBeenCalled();
 
     fetchMock.mockRejectedValueOnce(new Error('Sin red'));
     await expect(api.logout()).rejects.toThrow('Sin red');
-
-    // Simulate another tab completing login and broadcasting session replacement.
-    const otherTabChannel = new MockBroadcastChannel('gimnasio:auth-session');
-    otherTabChannel.postMessage({ type: 'session-replaced' });
-    otherTabChannel.close();
-
+    otherTab.postMessage({ type: 'session-replaced' });
+    expect(onExternal).not.toHaveBeenCalled();
+    flush();
     expect(onExternal).toHaveBeenCalledTimes(1);
 
-    // Retrying logout must NOT hit POST /api/auth/logout and revoke the other tab's session.
     await api.logout();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/auth/logout');
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/login', '/api/auth/logout']);
+  });
+
+  it.each(['login', 'registrar', 'restaurarSesion'] as const)('rechaza respuestas sin sessionId en %s', async (method) => {
+    document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...makeAuthResponse('incompatible'), sessionId: undefined }));
+    await expect(api[method](nuevoAcceso)).rejects.toThrow('sessionId');
+    fetchMock.mockResolvedValueOnce(jsonResponse([]));
+    await api.listarRutinas();
+    expect(new Headers(fetchMock.mock.lastCall?.[1]?.headers).has('Authorization')).toBe(false);
+  });
+
+  it.each([false, true])('el primer cierre encolado tras un login local usa su nueva familia (Web Locks: %s)', async (locks) => {
+    if (locks) stubWebLocks();
+    else vi.stubGlobal('navigator', {});
+    document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('a')))
+      .mockResolvedValueOnce(jsonResponse(makeAuthResponse('b', nuevoAcceso.email, FAMILY_B)))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await api.login(nuevoAcceso);
+    await Promise.all([api.login(nuevoAcceso), api.logout()]);
+    expect(fetchMock.mock.calls[2][0]).toBe('/api/auth/logout');
+    expect(fetchMock.mock.calls[2][1]?.body).toBe(JSON.stringify({ sessionId: FAMILY_B }));
+    fetchMock.mockResolvedValueOnce(jsonResponse([]));
+    await api.listarRutinas();
+    expect(new Headers(fetchMock.mock.lastCall?.[1]?.headers).has('Authorization')).toBe(false);
+  });
+
+  it.each(['login', 'restaurarSesion'] as const)('un aviso atrasado después de %s no cancela el primer cierre', async (method) => {
+    const { flush, otherTab } = stubAuthChannel();
+    document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
+    setOnExternalSessionStarted(vi.fn());
+    otherTab.postMessage({ type: 'session-replaced' });
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-inicial')));
+    await api[method](nuevoAcceso);
+    flush();
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await api.logout();
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/auth/logout');
+    expect(fetchMock.mock.calls[1][1]?.body).toBe(JSON.stringify({ sessionId: FAMILY_A }));
+  });
+
+  it('puede cerrar una sesión restaurada si el aviso llegó antes de que hubiera una sesión local', async () => {
+    const { flush, otherTab } = stubAuthChannel();
+    setOnExternalSessionStarted(vi.fn());
+    otherTab.postMessage({ type: 'session-replaced' });
+    flush();
+    document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-restaurado', undefined, FAMILY_B)));
+    await api.restaurarSesion();
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await api.logout();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/refresh', '/api/auth/logout']);
+    expect(fetchMock.mock.calls[1][1]?.body).toBe(JSON.stringify({ sessionId: FAMILY_B }));
+  });
+
+  it('mantiene el POST vinculado si llega un aviso durante la espera de CSRF', async () => {
+    const { flush, otherTab } = stubAuthChannel();
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-inicial')));
+    await api.login(nuevoAcceso);
+    let resolverCsrf!: (response: Response) => void;
+    let avisarCsrf!: () => void;
+    const inicioCsrf = new Promise<void>((resolve) => { avisarCsrf = resolve; });
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => {
+      resolverCsrf = resolve;
+      avisarCsrf();
+    }));
+    const logout = api.logout();
+    await inicioCsrf;
+    otherTab.postMessage({ type: 'session-replaced' });
+    flush();
+    document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    resolverCsrf(new Response(null, { status: 204 }));
+    await logout;
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/login', '/api/auth/csrf', '/api/auth/logout']);
+    expect(fetchMock.mock.calls[2][1]?.body).toBe(JSON.stringify({ sessionId: FAMILY_A }));
+  });
+
+  it.each(['ausente', 'demorado'])('liga el primer POST y el reintento a su familia con canal %s', async (canal) => {
+    const channel = canal === 'demorado' ? stubAuthChannel() : undefined;
+    if (!channel) vi.stubGlobal('BroadcastChannel', undefined);
+    document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-inicial')));
+    await api.login(nuevoAcceso);
+    fetchMock.mockResolvedValueOnce(jsonResponse(makeAuthResponse('token-rotado')));
+    await api.restaurarSesion();
+    let cookieFamily: string | null = FAMILY_B;
+    channel?.otherTab.postMessage({ type: 'session-replaced' }); // Not delivered to this tab yet.
+    fetchMock.mockImplementation(async (url, init) => {
+      expect(url).toBe('/api/auth/logout');
+      expect(init).toMatchObject({ method: 'POST', credentials: 'include' });
+      const headers = new Headers(init?.headers);
+      expect(headers.get('X-XSRF-TOKEN')).toBe('csrf-123');
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      // Model the server's 204/no-op for mismatch, and legacy no-body behavior.
+      if (body === null || body.sessionId === cookieFamily) cookieFamily = null;
+      return new Response(null, { status: 204 });
+    });
+    fetchMock.mockImplementationOnce(async (url, init) => {
+      await fetchMock.getMockImplementation()!(url, init);
+      throw new Error('Respuesta perdida');
+    });
+    await expect(api.logout()).rejects.toThrow('Respuesta perdida');
+    expect(cookieFamily).toBe(FAMILY_B);
+    await api.logout();
+    expect(cookieFamily).toBe(FAMILY_B);
+    const posts = fetchMock.mock.calls.filter(([url]) => url === '/api/auth/logout');
+    expect(posts).toHaveLength(2);
+    for (const [, init] of posts) {
+      expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json');
+      expect(JSON.parse(String(init?.body))).toEqual({ sessionId: FAMILY_A });
+    }
+    channel?.flush();
+  });
+
+  it('no envía un cierre sin una sesión identificada', async () => {
+    document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await api.logout();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('ignora un 401 obsoleto si authEpoch cambió tras logout sin disparar /api/auth/refresh', async () => {
@@ -711,6 +914,9 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
     const entregaPendienteA = new Promise<void>((resolve) => {
       resolverEntregaA = resolve;
     });
+    let resolverRefreshB!: (response: Response) => void;
+    let avisarInicioB!: () => void;
+    const iniciadoB = new Promise<void>((resolve) => { avisarInicioB = resolve; });
     let refreshCount = 0;
 
     const enqueue = requestLock.getMockImplementation()!;
@@ -723,16 +929,15 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
 
     fetchMock.mockImplementation(async (input) => {
       if (input === '/api/auth/login') {
-        return jsonResponse(makeAuthResponse('token-user-b', 'b@gimnasio.local'));
+        return jsonResponse(makeAuthResponse('token-user-b', 'b@gimnasio.local', FAMILY_B));
       }
       if (input === '/api/auth/refresh') {
         refreshCount += 1;
-        return jsonResponse(
-          makeAuthResponse(
-            refreshCount === 1 ? 'token-user-a-viejo' : 'token-user-b-renovado',
-            refreshCount === 1 ? 'a@gimnasio.local' : 'b@gimnasio.local',
-          ),
-        );
+        if (refreshCount === 1) return jsonResponse(makeAuthResponse('token-user-a-viejo'));
+        return new Promise<Response>((resolve) => {
+          resolverRefreshB = resolve;
+          avisarInicioB();
+        });
       }
       throw new Error(`Unexpected fetch: ${String(input)}`);
     });
@@ -742,9 +947,13 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
     await api.login({ email: 'b@gimnasio.local', password: 'password123' });
 
     const refreshB = api.restaurarSesion();
+    expect(refreshB).not.toBe(refreshA);
+    await iniciadoB;
     resolverEntregaA();
-
     await expect(refreshA).resolves.toMatchObject({ accessToken: 'token-user-a-viejo' });
+    const otroRefreshB = api.restaurarSesion();
+    expect(otroRefreshB).toBe(refreshB); // A's finally must not clear B's in-flight entry.
+    resolverRefreshB(jsonResponse(makeAuthResponse('token-user-b-renovado', 'b@gimnasio.local', FAMILY_B)));
     await expect(refreshB).resolves.toMatchObject({ accessToken: 'token-user-b-renovado' });
     expect(refreshCount).toBe(2);
   });

@@ -37,8 +37,9 @@ vi.mock('./api', () => ({
 
 const mockedApi = vi.mocked(api);
 
-const defaultSession: AuthResponse = {
+const defaultSession: AuthResponse & { sessionId: string } = {
   accessToken: 'token-test',
+  sessionId: '00000000-0000-4000-8000-000000000001',
   tokenType: 'Bearer',
   expiresInSeconds: 900,
   usuario: {
@@ -671,6 +672,27 @@ describe('App — autenticación y sesión', () => {
     expect(screen.getByRole('status')).toHaveTextContent(
       'Otra pestaña inició una sesión nueva en este navegador.'
     );
+  });
+
+  it.each([false, true])('muestra el aviso si el reemplazo llega durante el cierre fallido (reintento: %s)', async (retry) => {
+    mockedApi.restaurarSesion.mockResolvedValueOnce(defaultSession);
+    if (retry) mockedApi.logout.mockRejectedValueOnce(new Error('Sin red'));
+    let rechazarCierre!: (error: Error) => void;
+    mockedApi.logout.mockReturnValueOnce(new Promise((_, reject) => { rechazarCierre = reject; }));
+    render(<App />);
+    await screen.findByDisplayValue('Empuje A');
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar sesión' }));
+    if (retry) fireEvent.click(await screen.findByRole('button', { name: 'Reintentar' }));
+
+    expect(screen.getByText('Cerrando sesión...')).toBeInTheDocument();
+    expect(mockedApi.logout).toHaveBeenCalledTimes(retry ? 2 : 1);
+    expect(externalSessionStartedCallback).toBeTypeOf('function');
+    act(() => externalSessionStartedCallback?.());
+    await act(async () => rechazarCierre(new Error('Sin red')));
+
+    expect(screen.queryByRole('button', { name: 'Reintentar' })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Iniciar sesión' })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Otra pestaña inició una sesión nueva');
   });
 
   it('limpia las rutinas de pantalla y vuelve a login al cerrar sesión', async () => {
