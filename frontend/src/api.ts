@@ -221,6 +221,8 @@ async function doRefresh(epochAtStart: number, signal: AbortSignal): Promise<Aut
   throwIfAborted(signal);
   if (epochAtStart !== authEpoch) return null;
   if (response.status === 401 || response.status === 403) {
+    // Drain the unused error body without holding the auth lock or changing the session result.
+    void response.arrayBuffer().catch(() => {});
     session = null;
     return null;
   }
