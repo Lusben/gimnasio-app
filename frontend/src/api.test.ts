@@ -175,11 +175,14 @@ describe('api — autenticación en memoria, CSRF y single-flight refresh', () =
     expect(new Headers(refreshInit?.headers).get('X-XSRF-TOKEN')).toBe('csrf-nuevo-123');
   });
 
-  it('devuelve null en restaurarSesion cuando el backend responde 401', async () => {
+  it.each([401, 403])('consume el cuerpo del refresh %i y devuelve null sin reintentar', async (status) => {
     document.cookie = 'XSRF-TOKEN=csrf-123; path=/';
-    fetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'Invalid refresh token' }, 401));
+    const response = jsonResponse({ detail: 'Invalid refresh token' }, status);
+    fetchMock.mockResolvedValueOnce(response);
 
     await expect(api.restaurarSesion()).resolves.toBeNull();
+    expect(response.bodyUsed).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('deduplica refresh concurrente (single-flight) y reintenta ambas llamadas protegidas una vez', async () => {
