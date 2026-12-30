@@ -1,0 +1,17 @@
+.git
+.github
+.vscode
+.atl
+.codegraph
+.env
+.env.*
+**/.env
+**/.env.*
+docs
+odd
+*.md
+*.xlsx
+backend/target
+frontend/node_modules
+frontend/dist
+frontend/*.tsbuildinfo
